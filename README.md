@@ -139,19 +139,7 @@ If you set `HERDR_APP_HOME`, use it in place of `~/.config/herdr-app`. If the ca
 
 ## For agents
 
-After the person enables Super Agent for the session, run the registration command from the agent's own tool environment:
-
-```bash
-herdr-super-agent register
-herdr-super-agent ask --title "Release notes" --body "What should the release headline say?"
-herdr-super-agent append <request> --body "Where should the headline appear?" \
-  --choices '["Changelog only","Changelog and blog"]'
-herdr-super-agent resolve <request>
-```
-
-Default to a free-text reply, especially for wording, feedback or explanations. Only offer choices when a short list of alternatives helps. Both `ask` and `append` accept optional `--choices` (2–6 distinct single-line replies of up to 100 characters each) and an optional 1-based `--recommend` index. Always include the question in `--body`. Labels must be unique after trimming. Control characters, the `/resolve` command and `[image N]` markers are reserved. The person can send a custom reply instead.
-
-Only enabled top-level agents can open requests. Session registration uses `PI_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, or Codex's root `CODEX_SESSION_ID`; Codex also requires `CODEX_THREAD_ID` to match so internal descendants cannot contact the user. A recognized provider process without its metadata is rejected. Agent apps without a session integration retain the legacy process-bound behavior for compatibility. Replies arrive as `[super-agent reply request=… message=…]` followed by the text.
+See [Super Agent commands](docs/agents.md) to register a session, ask a question, offer choices or follow up on a request.
 
 ## Known limits
 
@@ -166,31 +154,7 @@ Only enabled top-level agents can open requests. Session registration uses `PI_S
 
 ## Contributing
 
-Run before opening a pull request:
-
-```bash
-npm run check                                       # fast tests and syntax checks
-npm run test:e2e                                    # real terminal tests; run inside Herdr
-herdr-app check ~/.config/herdr-app/mods/super-agent
-```
-
-- Report your Herdr app and herdr-core versions (`herdr-app --version`, `hc --version`) and your OS with pull requests.
-- Include a screenshot for any visible change, with no private agent names, projects or terminal content.
-- Keep `RECIPE.md` in step with any user-visible behaviour change.
-- Tests belong in `test/`, not in `mods/super-agent/`.
-- After a Herdr update, run `npm run follow-herdr`. It checks that `main` still uses `sheet-side` for Agents and compares its `agents.js` with our merge base. If the list changed, run `npm run follow-herdr -- --merge`, review `mods/super-agent/agent-list.js`, then test the installed mod in Herdr.
-- pi-tui is vendored, not installed. To update it, bump `@earendil-works/pi-tui` in `package.json` (Dependabot opens that PR), run `npm run vendor`, then `npm run check` and a try in Herdr. CI's `npm run vendor:check` fails while `vendor/` and the pin disagree.
-
-## Repository layout
-
-- `mods/super-agent/` — the complete catalog mod and setup helper
-- `mods/super-agent/vendor/` — vendored pi-tui and its dependencies, with `MANIFEST.json`
-- `scripts/vendor.mjs` — refreshes or checks `vendor/`
-- `test/` — fast protocol/thread/store tests and isolated Herdr terminal tests
-- `RECIPE.md` — the Herdr Mods catalog build brief
-- `preview.png` — the catalog preview image
-- `docs/images/` — README screenshots
-- `mods/super-agent/NOTICE` — attribution for the Agents view derivative
+The [contributing guide](CONTRIBUTING.md) explains how to report a bug, run tests and prepare a pull request. It also includes a [map of the repository](CONTRIBUTING.md#repository-layout).
 
 ## License
 
