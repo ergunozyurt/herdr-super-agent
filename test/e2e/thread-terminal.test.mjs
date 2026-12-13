@@ -41,22 +41,25 @@ test("real terminal delivers a multi-line reply and Esc preserves its draft", { 
   }
 });
 
-test("real choice picker applies on Enter and accepts custom typing immediately", { skip: !enabled }, async () => {
+test("real picker sends on one Enter, then accepts a custom reply in the editor", { skip: !enabled }, async () => {
   const f = await createFixture();
   try {
     const id = f.cli(["ask", "--title", "Deploy", "--body", "Target?", "--choices", '["Staging","Production"]']).json.request;
     const terminal = f.startThread(id);
     await f.waitForScreen(terminal, /› Staging/);
     f.keys(terminal, "down", "enter");
-    await f.waitForScreen(terminal, /› Production[\s\S]*Enter sends/);
-    await f.waitForSnapshot(s => s.requests[0]?.draft?.body === "Production");
-    assert.deepEqual(f.sent(), []);
-    f.keys(terminal, "ctrl+c", "up", "n", "o", "enter");
     const sent = await f.waitForSent(1);
-    assert.match(sent[0].at(-1), /\nno$/);
-    const screen = await f.waitForScreen(terminal, /\bno\b/);
+    assert.match(sent[0].at(-1), /\nProduction$/);
+    await f.waitForSnapshot(s => s.requests[0]?.status === "waiting-agent");
+    const screen = await f.waitForScreen(terminal, s => s.includes("Production") && !s.includes("Custom reply"));
     assert.equal(screen.match(/Staging/g)?.length, 1);
-    assert.doesNotMatch(screen, /Enter to edit/);
+    f.cli(["append", id, "--body", "When?", "--choices", '["Today","Tomorrow"]']);
+    await f.waitForScreen(terminal, /› Today/);
+    f.typeText(terminal, "next week");
+    await f.waitForScreen(terminal, /› Custom reply[^\n]*\nnext week/);
+    f.keys(terminal, "enter");
+    const all = await f.waitForSent(2);
+    assert.match(all[1].at(-1), /\nnext week$/);
   } finally {
     await f.cleanup();
   }

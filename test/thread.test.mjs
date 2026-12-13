@@ -384,57 +384,74 @@ const down = "\x1b[B";
 const enter = "\r";
 const esc = "\x1b";
 
-test("arrows highlight without drafting; Enter fills an editable reply and only a second Enter sends", async () => {
-  const f = fixture();
-  const id = f.request.id;
-  try {
-    f.store.appendAgent({ id, origin: owner, body: "Which target?", choices: ["Staging", "Production"], recommend: 2 });
-    await until(() => f.screen.includes("Enter to edit"), "choice picker");
-    assert.match(stripAnsi(f.screen), /› Staging\s+Production  \(recommended\)/);
-    f.input.keys(down, esc);
-    assert.match(stripAnsi(f.screen), /› Production  \(recommended\)/);
-    assert.equal(f.store.getDraft(id).body, "");
-    f.input.keys(enter, esc);
-    assert.equal(f.sent.length, 0);
-    assert.equal(f.store.getDraft(id).body, "Production");
+async function offer(f) {
+  f.store.appendAgent({ id: f.request.id, origin: owner, body: "Which target?", choices: ["Staging", "Production"], recommend: 2 });
+  await until(() => f.screen.includes("Custom reply"), "choice picker");
+}
 
-    f.store.appendAgent({ id, origin: owner, body: "Revised targets", choices: ["Sandbox", "Preview"] });
-    await until(() => f.screen.includes("Revised targets"), "new choices");
-    f.input.keys(" first", enter);
-    await until(() => f.sent.length === 1, "edited reply");
-    assert.match(f.sent[0], /\nProduction first$/);
+test("arrows only highlight, then one Enter sends the exact option once", async () => {
+  const f = fixture();
+  try {
+    await offer(f);
+    assert.match(stripAnsi(f.screen), /› Staging\s+Production  \(recommended\)/);
+    f.input.keys(down, "\x1b[13;1:2u", esc); // Kitty key repeat, not a fresh keypress
+    assert.match(stripAnsi(f.screen), /› Production  \(recommended\)/);
+    assert.equal(f.store.getDraft(f.request.id).body, "");
+    assert.deepEqual(f.sent, []);
+    f.input.keys(enter, enter);
+    await until(() => f.hides === 2, "automatic hide after submission");
+    assert.equal(f.sent.length, 1);
+    assert.match(f.sent[0], /\nProduction$/);
+    assert.equal(f.store.getDraft(f.request.id).body, "");
     await end(f);
   } finally {
     f.close();
   }
 });
 
-test("typing and paste switch directly to the last row; arrows edit a nonempty custom draft", async () => {
+test("failed one-key choice delivery keeps its text as an editable draft", async () => {
+  const f = fixture({ failSend: true });
+  try {
+    await offer(f);
+    f.input.keys(enter);
+    await until(() => f.screen.includes("delivery was refused"), "choice refusal");
+    f.input.keys(" please", esc);
+    assert.equal(f.store.getDraft(f.request.id).body, "Staging please");
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("typing and pasting focus the normal reply box below the gold divider", async () => {
   const f = fixture();
   const id = f.request.id;
   try {
-    f.store.appendAgent({ id, origin: owner, body: "Target?", choices: ["Staging", "Production"] });
-    await until(() => f.screen.includes("Enter to edit"), "picker");
+    await offer(f);
     f.input.keys(down, "N", "either", up, esc);
-    assert.match(stripAnsi(f.screen), /› Neither/);
+    assert.match(f.screen, /\x1b\[33m──/);
+    assert.match(stripAnsi(f.screen), /› Custom reply ─+\r\nNeither *\r\n─+/);
+    assert.doesNotMatch(stripAnsi(f.screen), /› Neither/);
     assert.equal(f.store.getDraft(id).body, "Neither");
     f.input.keys("\x03", "\x1b[200~Custom paste\x1b[201~", esc);
     assert.equal(f.store.getDraft(id).body, "Custom paste");
-    assert.equal(f.sent.length, 0);
+    f.store.appendAgent({ id, origin: owner, body: "Revised targets", choices: ["Sandbox", "Preview"] });
+    await until(() => f.screen.includes("Revised targets"), "new choices");
+    f.input.keys("\x1b[13;2u", "second line", enter);
+    await until(() => f.sent.length === 1, "custom reply");
+    assert.match(f.sent[0], /\nCustom paste\nsecond line$/);
     await end(f);
   } finally {
     f.close();
   }
 });
 
-test("the last option accepts a free reply and empty navigation wraps both ways", async () => {
+test("the custom row wraps both ways and Enter does nothing while it is empty", async () => {
   const f = fixture();
-  const id = f.request.id;
   try {
-    f.store.appendAgent({ id, origin: owner, body: "Target?", choices: ["Staging", "Production"] });
-    await until(() => f.screen.includes("Enter to edit"), "picker");
+    await offer(f);
     f.input.keys(up, down, down, down);
-    assert.match(stripAnsi(f.screen), /› Type your own reply/);
+    assert.match(stripAnsi(f.screen), /› Custom reply/);
     f.input.keys(enter, "Next week", enter);
     await until(() => f.sent.length === 1, "custom reply");
     assert.match(f.sent[0], /\nNext week$/);
@@ -444,26 +461,24 @@ test("the last option accepts a free reply and empty navigation wraps both ways"
   }
 });
 
-test("Enter never picks an unseen follow-up or reuses choices after plain text", async () => {
+test("Enter never sends an unseen follow-up or reuses choices after plain text", async () => {
   const f = fixture();
   const id = f.request.id;
   try {
-    f.store.appendAgent({ id, origin: owner, body: "Target?", choices: ["Staging", "Production"] });
-    await until(() => f.screen.includes("Enter to edit"), "picker");
+    await offer(f);
     f.input.keys(down);
     f.store.appendAgent({ id, origin: owner, body: "Time?", choices: ["Today", "Tomorrow"] });
     f.input.keys(enter, esc);
     assert.equal(f.store.getDraft(id).body, "");
-    f.input.keys(enter, esc);
-    assert.equal(f.store.getDraft(id).body, "Today");
-    f.input.keys("\x03");
+    assert.equal(f.sent.length, 0);
+    assert.match(stripAnsi(f.screen), /› Today/);
     f.store.appendAgent({ id, origin: owner, body: "Write another time." });
     await until(() => f.screen.includes("Write another time."), "plain follow-up");
     f.output.columns = 40;
     f.input.onResize();
     const transcript = stripAnsi(f.screen.slice(f.screen.lastIndexOf("\x1b[2J")));
     assert.equal(transcript.match(/Tomorrow/g)?.length, 1);
-    assert.doesNotMatch(transcript, /Enter to edit/);
+    assert.doesNotMatch(transcript, /Custom reply/);
     f.input.keys(down, enter, "Next week", esc);
     assert.equal(f.store.getDraft(id).body, "Next week");
     assert.equal(f.sent.length, 0);

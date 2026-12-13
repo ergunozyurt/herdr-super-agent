@@ -10,7 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Cycle through requests that need you with **Super Agent → Next request** while the Agents panel is shown. A **Draft** label marks unfinished replies.
-- Agents can offer choices and a recommendation. Use ↑/↓ and Enter to choose a reply for editing, or just start typing your own. Press Enter in the editor to send.
+- Agents can offer choices and a recommendation. Use ↑/↓ to highlight a choice and Enter to send it immediately. Start typing to use the regular reply editor below the gold divider instead.
 
 ### Changed
 

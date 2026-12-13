@@ -20,6 +20,7 @@ const sgr = (open, close) => (text) => `\x1b[${open}m${text}\x1b[${close}m`;
 const dim = sgr(2, 22);
 const bold = sgr(1, 22);
 const cyan = sgr(36, 39);
+const gold = sgr(33, 39);
 const red = sgr(31, 39);
 const crlf = (text) => text.replace(/\r?\n/g, "\r\n");
 
@@ -211,33 +212,35 @@ export function runThread({
   const write = (text) => output.write(`\x1b[?2026h${text}\x1b[?2026l`);
   const value = () => editor.getExpandedText();
 
-  // The last row is the actual editor. Nonempty drafts always own the keys,
+  // The last position selects the normal editor. Nonempty drafts always own the keys,
   // even if another set of choices arrives while the person is typing.
   let selected = 0;
   const latestChoices = () => shown.at(-1)?.choices ? shown.at(-1) : null;
 
   function pickerLines(message, w) {
-    const editing = Boolean(value()) || selected === null;
-    const active = editing ? message.choices.length : selected;
-    const lines = [];
+    const custom = Boolean(value()) || selected === message.choices.length || pasting;
     const room = Math.max(1, w - 3);
+    const box = editor.render(Math.max(2, w - 1));
     const rows = message.choices.map((_, i) => pi.wrapTextWithAnsi(choiceLabel(message, i), room));
-    const compact = rows.flat().length + 5 > (output.rows || 24);
+    const compact = rows.flat().length + box.length + 3 > (output.rows || 24);
+    const lines = [];
     rows.forEach((parts, i) => {
-      const focused = i === active;
+      const focused = !custom && i === selected;
       if (compact && !focused) parts = [pi.truncateToWidth(choiceLabel(message, i), room)];
       parts.forEach((part, j) => {
         lines.push(focused ? (j ? "  " : cyan("› ")) + bold(part) : "  " + part);
       });
     });
-    if (editing) {
-      const [, first, ...rest] = editor.render(Math.max(2, room));
-      lines.push(cyan("› ") + first, ...rest.map(line => "  " + line));
-    } else {
-      lines.push(active === message.choices.length ? cyan("› Type your own reply") : dim("  Type your own reply"));
-    }
-    const help = editing ? "Enter sends · Shift+Enter adds a line" : "↑↓ choose · Enter to edit · or just type";
-    lines.push(pi.truncateToWidth(status || dim(help), w - 1));
+
+    // Keep pi-tui's normal width, cursor, scroll indicators and slash suggestions.
+    // Only the empty, inactive box should have no cursor.
+    if (!custom) box[1] = "";
+    const label = custom ? "── › Custom reply " : "── Custom reply ";
+    const divider = gold(pi.truncateToWidth(label + "─".repeat(Math.max(0, w - 1 - label.length)), w - 1));
+    if (box[0].includes("↑")) box.unshift(divider);
+    else box[0] = divider;
+    const help = custom ? "Enter sends · Shift+Enter adds a line" : "↑↓ choose · Enter sends · Or type your own reply";
+    lines.push("", ...box, pi.truncateToWidth(status || dim(help), w - 1));
     return lines;
   }
 
@@ -357,7 +360,8 @@ export function runThread({
     return thread;
   }
 
-  // pi-tui's Editor has already cleared itself (and its undo stack) when this runs.
+  // Both paths arrive with an empty editor: pi-tui clears on submit, and
+  // a highlighted choice can only be sent while there is no custom draft.
   function send(submitted) {
     const text = submitted.replace(/\s+$/, "");
     if (!text.trim() || !request || pending) return;
@@ -455,25 +459,22 @@ export function runThread({
       return;
     }
     const offered = latestChoices();
+    if (offered && pi.matchesKey(data, "enter") && pi.isKeyRepeat(data)) return;
     if (offered && !value() && !pasting) {
       const count = offered.choices.length;
       const step = pi.matchesKey(data, "up") ? -1 : pi.matchesKey(data, "down") ? 1 : 0;
       if (step) {
-        selected = ((selected ?? count) + step + count + 1) % (count + 1);
+        selected = (selected + step + count + 1) % (count + 1);
         return render();
       }
       if (pi.matchesKey(data, "enter")) {
-        // A follow-up might already be in SQLite but not on screen.
-        if (refresh() && !finished && offered.id === latestChoices()?.id) {
-          const choice = offered.choices[selected];
-          selected = null;
-          if (choice) editor.insertTextAtCursor(choice.trim());
-        }
+        const choice = offered.choices[selected];
+        // Only send the highlighted text we displayed. A follow-up may
+        // already be in SQLite but not yet drawn by the watcher.
+        if (choice && refresh() && !finished && offered.id === latestChoices()?.id) send(choice.trim());
         return render();
       }
     }
-    // A held Enter must not both pick an option and submit it.
-    if (offered && pi.matchesKey(data, "enter") && pi.isKeyRepeat(data)) return;
     // With suggestions open, Esc closes them and Enter on a partial command only accepts
     // the suggestion (as Tab does), so "/re" + Enter fills in "/resolve" rather than
     // resolving at once. A fully typed "/resolve" + Enter still resolves.
