@@ -6,6 +6,7 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { component, identity, installation, matches, proof, readReceipt, recordRebuild } from "./installation.mjs";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 
@@ -89,7 +90,7 @@ export function installPalette(directory, modName) {
 function writeAtomic(path, text) {
   mkdirSync(dirname(path), { recursive: true });
   const temporary = `${path}.tmp-${process.pid}`;
-  writeFileSync(temporary, text);
+  writeFileSync(temporary, text, { flag: "wx" });
   renameSync(temporary, path);
 }
 
@@ -144,19 +145,28 @@ export function installedLayouts(appHome, modName) {
 // put back still matches its old base.
 export function followLayout({ appHome, modName, layoutName, node, herdrVersion = null, refresh = false, dryRun = false, now = Date.now() }) {
   const { layouts } = paths(appHome, modName);
-  const file = join(layouts, `${layoutName}.json`);
+  const file = join(layouts, `${component(layoutName)}.json`);
   const basePath = join(paths(appHome, modName).bases, `${layoutName}.json`);
+  const p = installation({ appHome, modName });
+  const receipt = existsSync(p.receipt) ? readReceipt(p) : null;
+  const before = receipt && proof(file);
+  if (receipt) identity(basePath);
   if (!existsSync(file)) throw new Error(`there is no layout named ${layoutName}.`);
   const current = readJson(file);
   if (nodes(current, isOwnBlock(modName)).length !== 1) throw new Error(`${layoutName} is not a ${modName} layout.`);
   const sourceName = current.cloned_from?.name;
   const result = { layout: layoutName, source: sourceName ?? null };
   if (!sourceName || sourceName === layoutName) return { ...result, state: "no-source", reason: "unrecorded" };
-  const sourceFile = join(layouts, `${sourceName}.json`);
+  const sourceFile = p.layout(sourceName);
+  if (receipt) identity(sourceFile);
   if (!existsSync(sourceFile)) return { ...result, state: "no-source", reason: "missing" };
   const source = readJson(sourceFile);
   if (nodes(source, isOwnBlock(modName)).length || nodes(source, isShippedAgents).length !== 1) return { ...result, state: "no-source", reason: "unusable" };
 
+  if (receipt && !refresh && (!matches(before, receipt.files[file]) ||
+      !receipt.layouts.some(pair => pair.name === layoutName && pair.source === sourceName))) {
+    return { ...result, state: "edited", known: false };
+  }
   const mine = canonical(current, modName);
   const base = existsSync(basePath) ? readJson(basePath) : null;
   if (mine === canonical(source, modName)) {
@@ -177,9 +187,9 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
   const backup = untouched ? null : `${file}.old-${now}`;
   if (dryRun) return { ...result, state: untouched ? "updated" : "refreshed", backup: null, dryRun: true };
   const previous = readFileSync(file, "utf8");
-  if (backup) writeFileSync(backup, previous);
+  if (backup) writeFileSync(backup, previous, { flag: "wx" });
   writeAtomic(file, layoutText(next));
-  return { ...result, state: untouched ? "updated" : "refreshed", backup, previous, sourceLayout: source };
+  return { ...result, state: untouched ? "updated" : "refreshed", backup, previous, sourceLayout: source, before, after: receipt && proof(file) };
 }
 
 export function restoreLayout(appHome, layoutName, previous) {
@@ -234,10 +244,13 @@ export function followHerdr({ appHome, modName, herdrApp, layouts = null, node =
         Object.assign(result, { state: "failed", backup: null, error: unchecked ? `could not check it with herdr-app status, so it was put back: ${unchecked}` : JSON.stringify(mine) });
       } else {
         saveBase(appHome, modName, result.layout, result.sourceLayout);
+        if (result.before) recordRebuild(installation({ appHome, modName }), result);
       }
     }
   }
   for (const result of results) {
+    delete result.before;
+    delete result.after;
     delete result.previous;
     delete result.sourceLayout;
   }

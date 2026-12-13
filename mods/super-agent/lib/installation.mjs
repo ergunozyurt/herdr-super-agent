@@ -1,0 +1,143 @@
+// All destinations are derived here, never taken from a receipt or a directory walk.
+import { createHash, randomUUID } from "node:crypto";
+import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const lib = dirname(fileURLToPath(import.meta.url));
+export const digest = bytes => createHash("sha256").update(bytes).digest("hex");
+const hash = /^[a-f0-9]{64}$/;
+export const stat = path => lstatSync(path, { throwIfNoEntry: false, bigint: true });
+export function component(name) {
+  if (typeof name !== "string" || !name || name === "." || name === ".." || /[\x00-\x1f\/\\]/.test(name)) {
+    throw new Error(`Unsafe name: ${JSON.stringify(name)}`);
+  }
+  return name;
+}
+
+// lstat each component, including missing destinations' existing parents. Bind
+// proof to the chain, not just a filename (or the inode of a moved subtree).
+export function identity(path, directory = false) {
+  const parent = dirname(path);
+  const chain = parent === path ? "" : identity(parent, true);
+  const s = stat(path);
+  if (!s) return null;
+  if (directory ? !s.isDirectory() : !s.isFile() || s.nlink !== 1n) throw new Error(`Unsafe file or link: ${path}`);
+  return digest(`${chain}:${s.dev}:${s.ino}:${s.birthtimeNs}`);
+}
+
+export function proof(path) {
+  const id = identity(path);
+  return id && { id, sha256: digest(readFileSync(path)) };
+}
+export const matches = (a, b) => Boolean(a && b && a.id === b.id && a.sha256 === b.sha256);
+
+export function atomic(path, contents, mode = 0o600) {
+  identity(path);
+  mkdirSync(dirname(path), { recursive: true });
+  const temporary = `${path}.tmp-${randomUUID()}`;
+  writeFileSync(temporary, contents, { flag: "wx", mode });
+  try { renameSync(temporary, path); } catch (error) { unlinkSync(temporary); throw error; }
+}
+
+export function installation({ appHome, modName, home = homedir() }) {
+  component(modName);
+  if (!isAbsolute(appHome) || !isAbsolute(home) || [home, appHome].some(p => p.split("/").includes(".."))) {
+    throw new Error("Use absolute HOME and HERDR_APP_HOME paths without '..'.");
+  }
+  appHome = resolve(appHome);
+  home = resolve(home);
+  const mod = join(appHome, "mods", modName);
+  const data = join(appHome, "data", modName);
+  const layouts = join(appHome, "layouts");
+  const bases = join(data, "layout-bases");
+  return {
+    appHome, modName, home, mod, data, layouts, bases,
+    layout: name => join(layouts, `${component(name)}.json`),
+    base: name => join(bases, `${component(name)}.json`),
+    db: join(data, "inbox.sqlite"), receipt: join(data, "installation.json"),
+    link: join(home, ".local/bin/herdr-super-agent"), cli: join(mod, "bin/super-agent.mjs"),
+    skills: [".pi/agent", ".claude", ".codex"].map(root => join(home, root, "skills/super-agent/SKILL.md")),
+  };
+}
+
+export function launcher(paths, node = process.execPath) {
+  const quote = value => `'${value.replaceAll("'", "'\\''")}'`;
+  return `#!/bin/sh\nHERDR_APP_HOME=${quote(paths.appHome)} exec ${quote(node)} --no-warnings=ExperimentalWarning ${quote(paths.cli)} "$@"\n`;
+}
+
+export function releaseFiles(modName, legacy = false) {
+  const file = legacy ? "lib/v0.5.0.json" : "lib/inventory.json";
+  const bytes = readFileSync(join(dirname(lib), file));
+  const { files, manifest } = JSON.parse(bytes);
+  for (const [relative, sha] of Object.entries(files)) {
+    relative.split("/").forEach(component);
+    if (!hash.test(sha)) throw new Error(`Bad inventory entry: ${relative}`);
+  }
+  if (!legacy) files[file] = digest(bytes);
+  if (component(modName) !== "super-agent") {
+    // Both pinned manifests contain only shipped actions. Match setup's
+    // catalog rewriting, including the feedback action added after v0.5.0.
+    for (const item of manifest.palette) item.command = item.command.replace(/^super-agent\./, () => `${modName}.`);
+    files["mod.json"] = digest(`${JSON.stringify(manifest, null, 2)}\n`);
+  }
+  return files;
+}
+
+function roots(p) {
+  return Object.fromEntries([p.home, p.mod, p.layouts, p.data].map(path => [path, identity(path, true)]));
+}
+
+export function newReceipt(p) {
+  return { version: 1, roots: roots(p), files: {}, layouts: [], skillDirs: {}, database: null, node: process.execPath };
+}
+
+function validate(p, r) {
+  const invalid = () => { throw new Error(`Invalid or substituted receipt: ${p.receipt}`); };
+  if (r.version !== 1 || JSON.stringify(r.roots) !== JSON.stringify(roots(p)) || !isAbsolute(r.node)
+    || !Array.isArray(r.layouts) || !r.files || !r.skillDirs || Array.isArray(r.files) || Array.isArray(r.skillDirs)
+    || (r.database !== null && !hash.test(r.database))) invalid();
+  const legal = new Set([p.link, ...p.skills, ...Object.keys(releaseFiles(p.modName)).map(key => join(p.mod, key))]);
+  const seen = new Set();
+  for (const { name, source } of r.layouts) {
+    const prefix = `super-agent-${component(source)}`;
+    if (seen.has(name) || !(name === prefix || (name.startsWith(`${prefix}-`) && /^(?:[2-9]|[1-9]\d+)$/.test(name.slice(prefix.length + 1))))) invalid();
+    seen.add(name);
+    if (!r.files[p.layout(name)] || !r.files[p.base(name)]) invalid();
+    legal.add(p.layout(name));
+    legal.add(p.base(name));
+  }
+  for (const [path, entry] of Object.entries(r.files)) {
+    if (!legal.has(path) || !hash.test(entry.id) || !hash.test(entry.sha256)) invalid();
+  }
+  for (const [path, id] of Object.entries(r.skillDirs)) {
+    if (!p.skills.some(file => dirname(file) === path) || !hash.test(id)) invalid();
+  }
+}
+
+export function readReceipt(p) {
+  if (!identity(p.receipt)) return null;
+  const { receipt, checksum } = JSON.parse(readFileSync(p.receipt, "utf8"));
+  if (!receipt || digest(JSON.stringify(receipt)) !== checksum) throw new Error(`Damaged receipt: ${p.receipt}`);
+  validate(p, receipt);
+  return receipt;
+}
+
+export function saveReceipt(p, receipt) {
+  validate(p, receipt);
+  atomic(p.receipt, `${JSON.stringify({ receipt, checksum: digest(JSON.stringify(receipt)) }, null, 2)}\n`);
+}
+
+// Never promote a reused layout, edited clone, or different source to owned.
+export function recordRebuild(p, result) {
+  const receipt = readReceipt(p);
+  if (!receipt?.layouts.some(({ name, source }) => name === result.layout && source === result.source)) return;
+  const file = p.layout(result.layout);
+  if (result.state !== "updated" || !matches(receipt.files[file], result.before)) return;
+  const current = proof(file);
+  if (!matches(current, result.after)) throw new Error(`Layout changed during rebuild: ${file}`);
+  receipt.files[file] = current;
+  receipt.files[p.base(result.layout)] = proof(p.base(result.layout));
+  saveReceipt(p, receipt);
+}
