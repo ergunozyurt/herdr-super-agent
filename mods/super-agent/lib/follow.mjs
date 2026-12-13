@@ -9,8 +9,8 @@ import { fileURLToPath } from "node:url";
 
 const here = dirname(dirname(fileURLToPath(import.meta.url)));
 
-// The Herdr version agents-view.js was last merged with, and the hash of that version's
-// shipped mods/agents/main.js. scripts/follow-herdr.mjs --merge updates it. Read on use, so a
+// The Herdr version agent-list.js was last merged with, and the hash of that version's
+// shipped mods/sheet-side/agents.js. scripts/follow-herdr.mjs --merge updates it. Read on use, so a
 // missing or broken file only affects drift reports, not the inbox commands that load this module.
 export function upstream() {
   return JSON.parse(readFileSync(join(here, "upstream.json"), "utf8"));
@@ -24,7 +24,11 @@ export function nodes(node, predicate, found = []) {
 
 const isOwnBlock = (modName) => (node) =>
   node?.type === "block" && node.content?.mod === modName && node.content?.props?.role === "agents";
-const isShippedAgents = (node) => node?.type === "block" && node.content?.mod === "agents";
+// Herdr 0.1.19 moved the default list into a shared sidebar mod. Its other parts
+// (spaces, top and footer) must keep running Herdr's own code.
+const isSheetAgents = (node) => node?.type === "block" &&
+  node.content?.mod === "sheet-side" && node.content.props?.part === "agents";
+const isShippedAgents = (node) => isSheetAgents(node) || (node?.type === "block" && node.content?.mod === "agents");
 
 export function inspectLayout(layout, modName) {
   const ownBlocks = nodes(layout, isOwnBlock(modName));
@@ -53,7 +57,7 @@ export function canonical(layout, modName) {
       if (key === "cloned_from") continue;
       out[key] = walk(value[key]);
     }
-    if (isOwnBlock(modName)(value)) out.content = { mod: "agents" };
+    if (isOwnBlock(modName)(value) || isShippedAgents(value)) out.content = { mod: "agents" };
     return out;
   };
   return JSON.stringify(walk(layout));
@@ -72,11 +76,20 @@ function writeAtomic(path, text) {
 
 const layoutText = (layout) => `${JSON.stringify(layout, null, 2)}\n`;
 
+// Herdr can keep shipping the old mod for personal layouts after the default
+// list moves. A matching hash alone isn't evidence we're following the right file.
+export function shippedAgentsPath(appHome) {
+  const main = readJson(join(appHome, "layouts", "main.json"));
+  if (nodes(main, isSheetAgents).length !== 1) {
+    throw new Error("Herdr's main layout does not use one sheet-side Agents panel. Check the upstream source before merging.");
+  }
+  return join(appHome, "mods", "sheet-side", "agents.js");
+}
+
 export function paths(appHome, modName) {
   return {
     layouts: join(appHome, "layouts"),
     bases: join(appHome, "data", modName, "layout-bases"),
-    shippedAgents: join(appHome, "mods", "agents", "main.js"),
   };
 }
 
@@ -209,7 +222,7 @@ export function followHerdr({ appHome, modName, herdrApp, layouts = null, node =
     delete result.previous;
     delete result.sourceLayout;
   }
-  return { herdr: version, layouts: results, agents: agentsDrift({ appHome, modName, herdrVersion: version }) };
+  return { herdr: version, layouts: results, agents: agentsDrift({ appHome, herdrVersion: version }) };
 }
 
 function sha256(path) {
@@ -227,11 +240,10 @@ export function compareVersions(a, b) {
   return 0;
 }
 
-// Whether Herdr ships the same Agents mod that agents-view.js was last merged with:
+// Whether Herdr ships the same Agents mod that agent-list.js was last merged with:
 // "herdr-older" when this Herdr predates the followed version, otherwise "behind" whenever
 // Herdr's file differs (including when Herdr's version can't be read).
-export function agentsDrift({ appHome, modName, herdrVersion = null }) {
-  const shipped = paths(appHome, modName).shippedAgents;
+export function agentsDrift({ appHome, herdrVersion = null }) {
   let pinned;
   try {
     pinned = upstream();
@@ -239,8 +251,13 @@ export function agentsDrift({ appHome, modName, herdrVersion = null }) {
     return { state: "unknown", follows: null, error: `cannot read upstream.json: ${error.message}` };
   }
   const follows = pinned.herdr;
-  if (!existsSync(shipped)) return { state: "unknown", follows };
-  if (sha256(shipped) === pinned.agents_sha256) return { state: "current", follows };
+  try {
+    if (sha256(shippedAgentsPath(appHome)) === pinned.agents_sha256) return { state: "current", follows };
+  } catch (error) {
+    // Older Herdr releases have only the standalone Agents mod.
+    if (compareVersions(herdrVersion, "0.1.19") === -1) return { state: "unknown", follows };
+    return { state: "unknown", follows, error: error.message };
+  }
   return { state: compareVersions(herdrVersion, follows) === -1 ? "herdr-older" : "behind", follows, herdr: herdrVersion };
 }
 
@@ -260,6 +277,9 @@ export function followWarnings({ layouts, agents }) {
     if (result.state === "updated") warnings.push(`${result.layout} was rebuilt from Herdr's current ${result.source}.`);
     if (result.state === "refreshed") warnings.push(`${result.layout} was rebuilt from Herdr's current ${result.source}; your previous version is ${result.backup}.`);
     if (result.state === "failed") warnings.push(`${result.layout} could not follow ${result.source ?? "its source"}: ${result.error}`);
+  }
+  if (agents.state === "unknown" && agents.error) {
+    warnings.push(`Super Agent could not check Herdr's Agents sidebar: ${agents.error}`);
   }
   if (agents.state === "herdr-older") {
     warnings.push(`Super Agent's sidebar is built for Herdr ${agents.follows} or newer, and this is Herdr ${agents.herdr}. Update Herdr.`);
