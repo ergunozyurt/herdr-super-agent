@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { InboxStore } from "../mods/super-agent/lib/store.mjs";
+import { deliverHuman, deliverInWorker } from "../mods/super-agent/lib/delivery.mjs";
 import { saveClipboardImage } from "../mods/super-agent/lib/clipboard.mjs";
 import { attachments, formatMessage, renderMarkdown, runThread } from "../mods/super-agent/lib/thread.mjs";
 
@@ -34,7 +35,7 @@ function fakeTerminal() {
   };
 }
 
-function fixture({ failSend = false, saveImage, platform = "darwin", withDb = true } = {}) {
+function fixture({ failSend = false, saveImage, platform = "darwin", withDb = true, deliver = deliverHuman } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "super-agent-thread-"));
   const store = new InboxStore(join(dir, "inbox.sqlite"));
   const request = store.createRequest({ origin: owner, title: "Deploy?", body: "Staging or production?", now: 1 });
@@ -42,6 +43,7 @@ function fixture({ failSend = false, saveImage, platform = "darwin", withDb = tr
   const core = {
     validateOriginBinding() {},
     send(_origin, text) {
+      if (failSend instanceof Error) throw failSend;
       if (failSend) throw Object.assign(new Error("The originating agent changed; delivery was refused."), { code: "origin_changed" });
       sent.push(text);
     },
@@ -56,10 +58,11 @@ function fixture({ failSend = false, saveImage, platform = "darwin", withDb = tr
   // Aborted on close, so a failed assertion cannot leave the thread's timers running
   // (which would keep the test process alive forever).
   const abort = new AbortController();
-  const done = runThread({ store, core, id: request.id, dbPath: withDb ? dbPath : null, terminal: input, output, saveImage, platform, hide: () => { hides += 1; }, pollMs: 20, signal: abort.signal });
+  const done = runThread({ store, core, deliver, id: request.id, dbPath: withDb ? dbPath : null, terminal: input, output, saveImage, platform, hide: () => { hides += 1; }, pollMs: 20, signal: abort.signal });
   return {
-    store, request, sent, input, output, done, dir, dbPath,
+    store, core, request, sent, input, output, done, dir, dbPath, abort,
     get screen() { return screen; },
+    get sending() { return screen.split("\x1b[?2026h").at(-1).includes("Sending…"); },
     get hides() { return hides; },
     close() {
       abort.abort();
@@ -67,6 +70,31 @@ function fixture({ failSend = false, saveImage, platform = "darwin", withDb = tr
       rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+// Run the real worker, including both hc checks. The fake send waits for an
+// explicit release so the test can exercise the terminal during the hold.
+function heldThread({ refuse = false } = {}) {
+  const f = fixture({ deliver: deliverInWorker });
+  f.core.executable = join(f.dir, "hc.mjs");
+  const log = join(f.dir, "sends");
+  const hold = join(f.dir, "hold");
+  writeFileSync(hold, "");
+  writeFileSync(f.core.executable, `#!${process.execPath}
+import { appendFileSync, existsSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
+if (process.argv[2] === "get") {
+  console.log(JSON.stringify({ state: "live", status: { app: "pi", state: "working" }, foreground: { pid: 101 } }));
+} else {
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+  const deadline = Date.now() + 5000;
+  while (existsSync(${JSON.stringify(hold)}) && Date.now() < deadline) await setTimeout(10);
+  if (${refuse}) { console.error("Origin is blocked."); process.exitCode = 9; }
+}
+`, { mode: 0o755 });
+  f.release = () => rmSync(hold, { force: true });
+  f.sends = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+  return f;
 }
 
 test("message formatting keeps paragraphs and drops per-message headers", () => {
@@ -171,6 +199,105 @@ test("a failed delivery restores the text and reports why", async () => {
     assert.equal(f.hides, 0);
     f.store.resolveAgent({ id: f.request.id, origin: owner });
     await finished(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("a held send stays read-only across draft saves, resize and Esc without sending twice", async () => {
+  const f = heldThread();
+  try {
+    const { id } = f.request;
+    f.input.keys("Staging", "\r", "\r");
+    const draft = f.store.getDraft(id);
+    await until(() => f.sends().length, "hc send to start");
+    f.input.keys("\x03", "no", "\x16", "\r", "\x1b");
+    assert.equal(f.hides, 1);
+    f.output.columns = 50;
+    f.input.onResize();
+    assert.match(stripAnsi(f.screen.slice(f.screen.lastIndexOf("\x1b[2J"))), /Sending… .*Read-only .*Esc hides/);
+    await tick(350); // past the draft debounce
+    assert.deepEqual(f.store.getDraft(id), draft);
+    assert.equal(f.store.thread(id).messages.at(-1).delivery_status, "pending");
+    f.release();
+    await until(() => f.store.request(id).status === "waiting-agent", "delivery");
+    await until(() => !f.sending, "editor to unlock");
+    assert.equal(f.hides, 1);
+    assert.equal(f.store.getDraft(id).body, "");
+    assert.deepEqual(f.sends().map((args) => args.slice(0, 4)), [["send", "--if", "working", "t1"]]);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("a follow-up remains visible after a held reply is submitted", async () => {
+  const f = heldThread();
+  try {
+    const { id } = f.request;
+    f.input.keys("Staging", "\r");
+    await until(() => f.sends().length, "hc send to start");
+    f.store.appendAgent({ id, origin: owner, body: "Which region?" });
+    await until(() => f.screen.includes("Which region?"), "follow-up during the hold");
+    f.release();
+    await until(() => f.store.thread(id).messages[1].delivery_status === "submitted", "delivery");
+    await until(() => !f.sending, "editor to unlock");
+    assert.equal(f.hides, 0);
+    assert.equal(f.store.request(id).status, "unread");
+    assert.equal(f.store.getDraft(id).body, "");
+    assert.match(stripAnsi(f.screen.slice(f.screen.lastIndexOf("\x1b[2J"))), /Staging\s+Which region\?/);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("a stale view cannot send and a newer draft survives the refusal", async () => {
+  const f = heldThread();
+  try {
+    const { id } = f.request;
+    // The watcher hasn't displayed the follow-up yet when Enter arrives.
+    f.store.appendAgent({ id, origin: owner, body: "Which region?" });
+    f.input.keys("Staging", "\r");
+    const newer = f.store.setDraft({ id, body: "Ireland" });
+    await until(() => f.screen.includes("request changed"), "the stale view refusal");
+    assert.deepEqual(f.sends(), []);
+    assert.equal(f.hides, 0);
+    assert.match(f.screen, /Ireland/);
+    assert.deepEqual(f.store.getDraft(id), newer);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("exit during a hold waits for finalization and keeps the draft on refusal", async () => {
+  const f = heldThread({ refuse: true });
+  try {
+    const { id } = f.request;
+    f.input.keys("Staging", "\r");
+    await until(() => f.sends().length, "hc send to start");
+    f.abort.abort();
+    assert.equal(f.store.getDraft(id).body, "Staging");
+    f.release();
+    await finished(f);
+    assert.equal(f.store.thread(id).messages.at(-1).delivery_status, "failed");
+    assert.equal(f.store.getDraft(id).body, "Staging");
+    assert.equal(f.hides, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test("unknown delivery warns against retry and restores the draft", async () => {
+  const f = fixture({ failSend: Object.assign(new Error("Core timeout"), { code: "timeout" }) });
+  try {
+    f.input.keys("Production", "\r");
+    await until(() => f.screen.includes("may still arrive"), "the timeout warning");
+    assert.equal(f.store.thread(f.request.id).messages.at(-1).delivery_status, "unknown");
+    f.input.keys("!", "\x1b");
+    assert.equal(f.store.getDraft(f.request.id).body, "Production!");
+    await end(f);
   } finally {
     f.close();
   }

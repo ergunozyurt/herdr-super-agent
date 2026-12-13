@@ -1,5 +1,27 @@
 // Delivers one human message to the request's origin agent: reserve, send, finalize.
 
+import { Worker } from "node:worker_threads";
+
+// Keep both origin checks and the entire bounded hc send off the terminal's event
+// loop. Run the same delivery as the CLI, with a separate SQLite connection.
+export function deliverInWorker({ store, core, ...message }) {
+  return new Promise((resolve, reject) => {
+    if (!core.executable) throw new Error("Missing Herdr Core executable.");
+    const worker = new Worker(new URL("./delivery-worker.mjs", import.meta.url), {
+      workerData: { path: store.path, executable: core.executable, timeout: core.timeout, message },
+    });
+    let result;
+    let failure;
+    worker.once("message", (value) => { result = value; });
+    worker.once("error", (error) => { failure = error; });
+    worker.once("exit", (code) => {
+      if (failure) reject(failure);
+      else if (code === 0 && result) resolve(result);
+      else reject(new Error("Delivery interrupted; check the agent before sending again."));
+    });
+  });
+}
+
 export function publicError(error) {
   return { code: error.code ?? "error", message: error.message ?? String(error) };
 }

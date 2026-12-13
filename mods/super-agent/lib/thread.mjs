@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, readdirSync, watch } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import * as pi from "../vendor/node_modules/@earendil-works/pi-tui/dist/index.js";
 import { saveClipboardImage } from "./clipboard.mjs";
-import { deliverHuman } from "./delivery.mjs";
+import { deliverInWorker } from "./delivery.mjs";
 import { padWrap } from "./wrap.mjs";
 
 const sgr = (open, close) => (text) => `\x1b[${open}m${text}\x1b[${close}m`;
@@ -31,7 +31,7 @@ const CURSOR = "\x1b_pi:c\x07";
 
 function deliveryNote(message) {
   if (message.delivery_status === "failed") return red("Not delivered. The agent may have exited, changed, or be blocked.");
-  if (message.delivery_status === "unknown") return red("Delivery timed out; it may not have arrived and was not retried.");
+  if (message.delivery_status === "unknown") return red("Delivery timed out; it may still arrive. Check the agent before sending again.");
   return null;
 }
 
@@ -95,7 +95,7 @@ export function formatMessage(message, width = 100, onError = () => {}) {
       lines.push(...text.split("\n").map((line) => padWrap(line, width)));
     }
   }
-  if (message.kind === "resolve") lines.push(dim("You resolved this request."));
+  if (message.kind === "resolve" && message.delivery_status === "submitted") lines.push(dim("You resolved this request."));
   const note = deliveryNote(message);
   if (note) lines.push(note);
   return `${lines.join("\n")}\n\n`;
@@ -144,7 +144,7 @@ const slashCommands = {
 /**
  * Runs the thread UI until the request is resolved or gone. Resolves when it has
  * restored the terminal; the caller then closes the store. `terminal` (pi-tui's
- * Terminal: start/stop) and `saveImage` are injectable for tests; `signal` stops it.
+ * Terminal: start/stop), `deliver` and `saveImage` are injectable for tests; `signal` stops it.
  */
 export function runThread({
   store,
@@ -155,6 +155,7 @@ export function runThread({
   output = process.stdout,
   terminal = null,
   saveImage = saveClipboardImage,
+  deliver = deliverInWorker,
   hide = null,
   platform = process.platform,
   pollMs = POLL,
@@ -176,11 +177,11 @@ export function runThread({
   editor.focused = true;
   editor.setAutocompleteProvider(slashCommands);
   const images = attachments(dbPath, id);
-  const printed = new Set();
   // Everything above the editor, so a width change can reprint it: the terminal reflows
   // rows on resize (a hidden thread is resized when first shown), which leaves the old
   // editor region impossible to erase in place and the padding in the wrong places.
-  const shown = [];
+  let shown = [];
+  let pending = null;
   let header = "";
   let lastWidth = 0;
   let request = null;
@@ -210,7 +211,8 @@ export function runThread({
     if (finished) return "";
     const w = width();
     const rendered = editor.render(Math.max(2, w - 1));
-    const lines = status ? [rendered[0], status.slice(0, w - 1), ...rendered.slice(1)] : rendered;
+    const note = pending ? cyan("Sending… · Read-only · Esc hides · Herdr Core may wait for unsent text") : status;
+    const lines = note ? [rendered[0], pi.truncateToWidth(note, w - 1), ...rendered.slice(1)] : rendered;
     let row = lines.findIndex((line) => line.includes(CURSOR));
     let col = 0;
     if (row === -1) row = lines.length - 1;
@@ -230,6 +232,10 @@ export function runThread({
   function resized() {
     if (finished) return;
     if (width() === lastWidth) return render();
+    reprint();
+  }
+
+  function reprint() {
     lastWidth = width();
     drawn = false;
     header = heading();
@@ -240,6 +246,8 @@ export function runThread({
   function saveDraft() {
     clearTimeout(draftTimer);
     draftTimer = null;
+    // pi-tui cleared the editor on Enter. That empty value isn't a new draft.
+    if (pending) return;
     const body = value();
     if (body === savedDraft || !request || request.status === "resolved") return;
     try {
@@ -266,7 +274,8 @@ export function runThread({
     terminal.stop();
     output.write("\x1b[?25h");
     if (ownsTerminal) process.stdin.pause();
-    finish();
+    // Don't abandon an hc send or close out the thread before finalization.
+    finish(pending?.done);
   }
 
   function refresh() {
@@ -280,57 +289,73 @@ export function runThread({
     }
     if (!thread) return stop("This request no longer exists.");
     request = thread;
-    const fresh = thread.messages.filter((message) => !printed.has(message.id));
-    for (const message of fresh) {
-      printed.add(message.id);
-      shown.push(message);
+    // Don't print a pending reply as submitted. If a follow-up arrived during
+    // the hold, insert the finalized reply before it in the transcript.
+    const previous = shown;
+    shown = thread.messages.filter((message) => message.delivery_status !== "pending");
+    if (previous.length && previous.at(-1).id !== shown[previous.length - 1]?.id) reprint();
+    else if (shown.length > previous.length) {
+      print(shown.slice(previous.length).map((message) => formatMessage(message, width(), markdownFailed)).join(""));
     }
-    if (fresh.length) print(fresh.map((message) => formatMessage(message, width(), markdownFailed)).join(""));
     if (thread.status === "resolved") stop("Resolved.");
+    return thread;
   }
 
   // pi-tui's Editor has already cleared itself (and its undo stack) when this runs.
   function send(submitted) {
     const text = submitted.replace(/\s+$/, "");
-    if (!text.trim() || !request) return;
+    if (!text.trim() || !request || pending) return;
+    if (pasting) {
+      restore(text);
+      status = dim("Pasting an image; press Enter when it finishes.");
+      return;
+    }
     const suggestResolve = text.trim() === "/resolve";
     let draft;
     try {
       // "/resolve" is a command, not a draft: clear it rather than keep it as one.
       draft = store.setDraft({ id, body: suggestResolve ? "" : text });
-      savedDraft = suggestResolve ? "" : text;
+      savedDraft = draft.body;
+      draftFailed = false;
     } catch (error) {
       restore(text);
       status = red(error.message);
       return render();
     }
-    status = dim("Sending… (Herdr Core waits while the agent's prompt has unsent text)");
+    pending = { hidden: false };
+    pending.done = submit(draft, suggestResolve).catch((error) => stop(error.message));
+  }
+
+  async function submit(draft, suggestResolve) {
+    let result;
+    try {
+      result = await deliver({
+        store,
+        core,
+        id,
+        kind: suggestResolve ? "resolve" : "message",
+        body: images ? images.expand(draft.body) : draft.body,
+        expectedRevision: request.revision,
+        draftRevision: draft.revision,
+      });
+    } catch (error) {
+      // A changed request or origin can refuse the send before reservation.
+      result = { error };
+    }
+    if (finished) return;
+    const current = refresh();
+    if (finished) return;
+    const { hidden } = pending;
+    pending = null;
+    const submitted = result.delivery === "submitted";
+    status = submitted ? "" : red(result.error?.message ?? "Not delivered.");
+    // Finalization deletes only the sent revision. Keep a newer draft, even
+    // when the send succeeded, and never hide a follow-up or a reopened dialog.
+    savedDraft = current?.draft.body ?? (submitted ? "" : draft.body);
+    if (savedDraft) restore(savedDraft);
     render();
-    // Let the frame reach the terminal before the synchronous send blocks.
-    setImmediate(() => {
-      let result = null;
-      let failure = "";
-      try {
-        result = deliverHuman({
-          store,
-          core,
-          id,
-          kind: suggestResolve ? "resolve" : "message",
-          body: suggestResolve ? "" : images ? images.expand(text) : text,
-          expectedRevision: store.requireRequest(id).revision,
-          draftRevision: suggestResolve ? null : draft.revision,
-        });
-        failure = result.delivery === "submitted" ? "" : result.error?.message ?? "Not delivered.";
-      } catch (error) {
-        failure = error.message;
-      }
-      if (failure && value() === "" && !suggestResolve) restore(text);
-      status = failure ? red(failure) : "";
-      savedDraft = result?.delivery === "submitted" ? "" : value();
-      refresh();
-      render();
-      if (result?.delivery === "submitted" && !suggestResolve) hide();
-    });
+    if (submitted && !suggestResolve && !hidden && !savedDraft && current?.status === "waiting-agent" &&
+        current.revision === result.request.revision) hide();
   }
 
   function restore(text) {
@@ -350,6 +375,7 @@ export function runThread({
     try {
       const n = images.next();
       if (await saveImage(images.path(n), { platform })) {
+        if (finished) return;
         editor.insertTextAtCursor(`[image ${n}]`);
         status = "";
       } else {
@@ -365,6 +391,13 @@ export function runThread({
 
   function onInput(data) {
     if (finished || pi.isKeyRelease(data)) return;
+    if (pending) {
+      if (pi.matchesKey(data, "escape")) {
+        pending.hidden = true;
+        hide();
+      }
+      return;
+    }
     // With suggestions open, Esc closes them and Enter on a partial command only accepts
     // the suggestion (as Tab does), so "/re" + Enter fills in "/resolve" rather than
     // resolving at once. A fully typed "/resolve" + Enter still resolves.
@@ -426,9 +459,14 @@ export function runThread({
   refresh();
   render();
 
-  for (const name of ["SIGTERM", "SIGHUP", "SIGINT"]) process.once(name, () => stop());
-  signal?.addEventListener("abort", () => stop(), { once: true });
-  return done;
+  const signals = ["SIGTERM", "SIGHUP", "SIGINT"];
+  const quit = () => stop();
+  for (const name of signals) process.on(name, quit);
+  signal?.addEventListener("abort", quit, { once: true });
+  return done.finally(() => {
+    for (const name of signals) process.off(name, quit);
+    signal?.removeEventListener("abort", quit);
+  });
 }
 
 function defaultHide(mod, id, onError) {
