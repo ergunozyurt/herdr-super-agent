@@ -42,7 +42,7 @@ A real session: one lead, three repos, a child agent in each.
 ## What it does
 
 - Lets the person explicitly enable or disable Super Agent for one main agent session from that agent's context menu; other agents remain unchanged. Disabling tells the agent first, retires active requests, and rejects later Super Agent commands until re-enabled.
-- Nests requests beneath the main agent that opened them, beside its child terminals, coloured by state: new, waiting for you, waiting for the agent.
+- Nests requests beneath the main agent that opened them, coloured by state: new, waiting for you, waiting for the agent. Folding the agent’s helpers hides its child terminals but leaves requests visible.
 - Raises one toast and Herdr's "blocked" sound for each new request or follow-up, respecting Herdr's sound settings.
 - Opens each request's thread in its own terminal, shown in a dialog over the current tab: native scrollback, agent messages rendered as markdown, a multi-line [pi-tui](https://github.com/earendil-works/pi) editor with terminal-style keys and undo, image paste with Ctrl+V (macOS), and drafts saved as you type. Long lines wrap at words without inserting newlines, so copied paragraphs stay whole. Esc hides it; a successful reply hides the dialog automatically, while **keep** leaves it visible as a tab. The thread stays until the request is resolved.
 - Lets either side resolve. The agent is told when you resolve and can reopen the request by following up.
@@ -153,7 +153,7 @@ Only enabled top-level agents can open requests. Session registration uses `PI_S
 - Claude Code continuity needs an explicit `--resume <session-id>`; bare `--continue` or the resume picker is not supported.
 - Codex is supported as Herdr runs it, with `--no-daemon`; replies go through the terminal, not Codex's daemon-only queue command.
 - Delivered means the reply was submitted to the agent, not that the agent understood it.
-- Setup needs a shown layout with exactly one shipped Agents panel.
+- Setup needs a shown layout with exactly one shipped Agents panel: the `agents` part of `sheet-side` (the default since Herdr 0.1.19) or the standalone `agents` block.
 - Image paste (Ctrl+V) works on macOS only for now.
 - A reply's leading spaces are trimmed when it is sent (pi-tui trims submitted text).
 
@@ -171,6 +171,7 @@ herdr-app check ~/.config/herdr-app/mods/super-agent
 - Include a screenshot for any visible change, with no private agent names, projects or terminal content.
 - Keep `RECIPE.md` in step with any user-visible behaviour change.
 - Tests belong in `test/`, not in `mods/super-agent/`.
+- After a Herdr update, run `npm run follow-herdr`. It checks that `main` still uses `sheet-side` for Agents and compares its `agents.js` with our merge base. If the list changed, run `npm run follow-herdr -- --merge`, review `mods/super-agent/agent-list.js`, then test the installed mod in Herdr.
 - pi-tui is vendored, not installed. To update it, bump `@earendil-works/pi-tui` in `package.json` (Dependabot opens that PR), run `npm run vendor`, then `npm run check` and a try in Herdr. CI's `npm run vendor:check` fails while `vendor/` and the pin disagree.
 
 ## Repository layout
@@ -186,7 +187,7 @@ herdr-app check ~/.config/herdr-app/mods/super-agent
 
 ## License
 
-Apache-2.0; see `LICENSE`. The Agents view is derived from Herdr's Apache-2.0 shipped `agents` mod; retain `LICENSE` and `mods/super-agent/NOTICE` in redistributed copies.
+Apache-2.0; see `LICENSE`. The Agents view is derived from Herdr's Apache-2.0 `sheet-side` and `agents` mods; retain `LICENSE` and `mods/super-agent/NOTICE` in redistributed copies.
 
 ## Credits
 

@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { upstream, agentsDrift, compareVersions, namesLayout, followHerdr, followLayout, followWarnings, patchLayout, saveBase } from "../mods/super-agent/lib/follow.mjs";
+import { upstream, agentsDrift, compareVersions, namesLayout, followHerdr, followLayout, followWarnings, inspectLayout, patchLayout, saveBase } from "../mods/super-agent/lib/follow.mjs";
 
 const MOD = "super-agent";
 const NODE = "/usr/bin/node";
@@ -19,6 +19,16 @@ function shipped({ extra = false } = {}) {
       { id: "main", type: "block", content: { tab: "active" }, ...(extra ? { padding: 12 } : {}) },
     ],
   };
+}
+
+// Since Herdr 0.1.19 several blocks use the same mod. Only one is the Agents panel.
+function sheet() {
+  const layout = shipped();
+  layout.options = { helpers: { default: "folded" } };
+  layout.children[0].children = ["top", "spaces", "agents", "foot"].map(part => ({
+    id: part, type: "block", content: { mod: "sheet-side", props: { part } },
+  }));
+  return layout;
 }
 
 function home() {
@@ -42,7 +52,7 @@ const follow = (dir, options = {}) => followLayout({ appHome: dir, modName: MOD,
 const UPSTREAM = upstream();
 
 test("upstream.json records the Agents mod kept in upstream/", () => {
-  const sha = createHash("sha256").update(readFileSync(resolve("upstream/agents-main.js"))).digest("hex");
+  const sha = createHash("sha256").update(readFileSync(resolve("upstream/sheet-side-agents.js"))).digest("hex");
   assert.equal(UPSTREAM.agents_sha256, sha);
   assert.match(readFileSync(resolve("mods/super-agent/NOTICE"), "utf8"), new RegExp(`version ${UPSTREAM.herdr.replaceAll(".", "\\.")}\\.`));
 });
@@ -89,6 +99,49 @@ test("a layout with its own edits is left alone until a refresh, which keeps a b
   assert.equal(get(dir, "super-agent-main").children[1].padding, 12);
 });
 
+test("setup replaces just sheet-side's Agents part and recognises it on rerun", () => {
+  const source = sheet();
+  const layout = structuredClone(source);
+  assert.equal(inspectLayout(layout, MOD).installed, false);
+  patchLayout(layout, MOD, NODE);
+  const { installed, agentBlock } = inspectLayout(layout, MOD);
+  assert.equal(installed, true);
+  assert.equal(agentBlock.id, "agents");
+  assert.deepEqual(agentBlock.content, { mod: MOD, props: { role: "agents", mod: MOD, node: NODE } });
+  agentBlock.content = source.children[0].children[2].content;
+  assert.deepEqual(layout, source);
+  layout.children.push({ type: "block", content: { mod: "agents" } });
+  assert.throws(() => patchLayout(layout, MOD, NODE), /expected one/);
+});
+
+test("an untouched legacy layout follows the new sheet layout once, then follows later changes", () => {
+  const dir = home();
+  install(dir, shipped());
+  const source = sheet();
+  put(dir, "main", source);
+  assert.equal(follow(dir).state, "updated");
+  const layout = get(dir, "super-agent-main");
+  assert.deepEqual(layout.options, source.options);
+  assert.equal(inspectLayout(layout, MOD).agentBlock.content.props.node, NODE);
+  assert.equal(follow(dir).state, "current");
+  source.children[1].padding = 8;
+  put(dir, "main", source);
+  assert.equal(follow(dir).state, "updated");
+  assert.equal(follow(dir).state, "current");
+  assert.deepEqual(get(dir, "main"), source);
+});
+
+test("the move to sheet-side leaves edits to a legacy layout intact", () => {
+  const dir = home();
+  install(dir, shipped());
+  const clone = get(dir, "super-agent-main");
+  clone.children[1].padding = 42;
+  put(dir, "super-agent-main", clone);
+  put(dir, "main", sheet());
+  assert.equal(follow(dir).state, "edited");
+  assert.deepEqual(get(dir, "super-agent-main"), clone);
+});
+
 test("without a remembered base a differing layout counts as edited", () => {
   const dir = home();
   install(dir, shipped(), { base: false });
@@ -118,9 +171,15 @@ test("Agents mod drift compares Herdr's shipped mod with the followed version", 
   const dir = home();
   assert.equal(agentsDrift({ appHome: dir, modName: MOD }).state, "unknown");
   mkdirSync(join(dir, "mods", "agents"), { recursive: true });
-  writeFileSync(join(dir, "mods", "agents", "main.js"), readFileSync(resolve("upstream/agents-main.js")));
+  // The legacy mod still ships and must not mask drift in the default sidebar.
+  const original = readFileSync(resolve("upstream/sheet-side-agents.js"));
+  writeFileSync(join(dir, "mods", "agents", "main.js"), original);
+  mkdirSync(join(dir, "mods", "sheet-side"), { recursive: true });
+  const current = join(dir, "mods", "sheet-side", "agents.js");
+  writeFileSync(current, original);
+  put(dir, "main", sheet());
   assert.equal(agentsDrift({ appHome: dir, modName: MOD }).state, "current");
-  writeFileSync(join(dir, "mods", "agents", "main.js"), "// newer\n");
+  writeFileSync(current, "// newer\n");
   const drift = agentsDrift({ appHome: dir, modName: MOD });
   assert.deepEqual(drift, { state: "behind", follows: UPSTREAM.herdr, herdr: null });
   assert.match(followWarnings({ layouts: [], agents: drift }).join(), /Agents sidebar has changed/);
@@ -128,6 +187,21 @@ test("Agents mod drift compares Herdr's shipped mod with the followed version", 
   assert.equal(older.state, "herdr-older");
   assert.match(followWarnings({ layouts: [], agents: older }).join(), /Update Herdr/);
   assert.equal(agentsDrift({ appHome: dir, modName: MOD, herdrVersion: "9.0.0" }).state, "behind");
+});
+
+test("a retained sheet-side file cannot give a false all-clear after the next layout move", () => {
+  const dir = home();
+  mkdirSync(join(dir, "mods", "sheet-side"), { recursive: true });
+  writeFileSync(join(dir, "mods", "sheet-side", "agents.js"), readFileSync(resolve("upstream/sheet-side-agents.js")));
+  put(dir, "main", shipped());
+  const agents = agentsDrift({ appHome: dir, herdrVersion: "0.2.0" });
+  assert.equal(agents.state, "unknown");
+  assert.match(followWarnings({ layouts: [], agents }).join(), /could not check/);
+  const result = spawnSync(process.execPath, [resolve("scripts/follow-herdr.mjs")], {
+    encoding: "utf8", env: { ...process.env, HERDR_APP_HOME: dir },
+  });
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /main layout does not use/);
 });
 
 test("versions compare numerically", () => {

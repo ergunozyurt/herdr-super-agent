@@ -5,6 +5,17 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.4.0] - 2026-12-13
+
+### Fixed
+
+- Setup and automatic layout updates now recognise the Agents panel in Herdr's new default layout (0.1.19 and later). The sidebar check no longer reports “current” based on an unused copy of the old Agents mod.
+
+### Changed
+
+- Follow Herdr 0.1.21's Agents list, including agent counts, helper folding and pin feedback. Requests stay visible when helpers are folded. Tested with Herdr Core 0.1.23.
+- Update the bundled pi-tui reply editor and Markdown renderer from 1.5.0 to 1.10.0.
+
 ## [0.3.3] - 2026-11-23
 
 ### Added
