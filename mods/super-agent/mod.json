@@ -1,4 +1,12 @@
 {
   "place": "none",
-  "title": "Super Agent"
+  "title": "Super Agent",
+  "palette": [
+    {
+      "title": "Next request",
+      "group": "Super Agent",
+      "command": "super-agent.next-request",
+      "words": "super agent inbox unread reply"
+    }
+  ]
 }

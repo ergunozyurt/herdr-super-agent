@@ -5,6 +5,20 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+## [0.5.0] - 2026-12-13
+
+### Added
+
+- Cycle through requests that need you with **Super Agent → Next request** while the Agents panel is shown. A **Draft** label marks unfinished replies.
+- Agents are prompted to ask open questions by default, with optional choices and a recommendation for clear alternatives. Use ↑/↓ to highlight a choice and Enter to send it immediately. Start typing to use the regular reply editor below the gold divider instead.
+
+### Changed
+
+- Hide a thread with Esc even while Herdr Core waits to deliver a reply. The editor stays read-only during delivery. If delivery cannot be confirmed, Super Agent warns you to check the agent before retrying.
+- Show how separate drafts work in the gallery preview, and put session enablement and a first request at the top of the installation guide.
+
 ## [0.4.0] - 2026-12-13
 
 ### Fixed

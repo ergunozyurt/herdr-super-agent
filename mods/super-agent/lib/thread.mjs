@@ -13,13 +13,14 @@ import { existsSync, mkdirSync, readdirSync, watch } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import * as pi from "../vendor/node_modules/@earendil-works/pi-tui/dist/index.js";
 import { saveClipboardImage } from "./clipboard.mjs";
-import { deliverHuman } from "./delivery.mjs";
+import { deliverInWorker } from "./delivery.mjs";
 import { padWrap } from "./wrap.mjs";
 
 const sgr = (open, close) => (text) => `\x1b[${open}m${text}\x1b[${close}m`;
 const dim = sgr(2, 22);
 const bold = sgr(1, 22);
 const cyan = sgr(36, 39);
+const gold = sgr(33, 39);
 const red = sgr(31, 39);
 const crlf = (text) => text.replace(/\r?\n/g, "\r\n");
 
@@ -31,7 +32,7 @@ const CURSOR = "\x1b_pi:c\x07";
 
 function deliveryNote(message) {
   if (message.delivery_status === "failed") return red("Not delivered. The agent may have exited, changed, or be blocked.");
-  if (message.delivery_status === "unknown") return red("Delivery timed out; it may not have arrived and was not retried.");
+  if (message.delivery_status === "unknown") return red("Delivery timed out; it may still arrive. Check the agent before sending again.");
   return null;
 }
 
@@ -78,6 +79,15 @@ function shaded(text, width) {
   });
 }
 
+function choiceLabel(message, index) {
+  const recommended = index + 1 === message.recommend ? cyan("  (recommended)") : "";
+  return message.choices[index].trim() + recommended;
+}
+
+function historicalChoices(message, width) {
+  return message.choices.map((_, i) => padWrap(`  ${cyan(i + 1)}  ${choiceLabel(message, i)}`, width));
+}
+
 // Bodies print as logical lines, word-wrapped by padding rather than newlines, so copying
 // a wrapped paragraph from the thread gives back one line. If markdown cannot render, the
 // plain text is shown and `onError` hears why.
@@ -95,7 +105,8 @@ export function formatMessage(message, width = 100, onError = () => {}) {
       lines.push(...text.split("\n").map((line) => padWrap(line, width)));
     }
   }
-  if (message.kind === "resolve") lines.push(dim("You resolved this request."));
+  if (message.choices) lines.push("", ...historicalChoices(message, width));
+  if (message.kind === "resolve" && message.delivery_status === "submitted") lines.push(dim("You resolved this request."));
   const note = deliveryNote(message);
   if (note) lines.push(note);
   return `${lines.join("\n")}\n\n`;
@@ -144,7 +155,7 @@ const slashCommands = {
 /**
  * Runs the thread UI until the request is resolved or gone. Resolves when it has
  * restored the terminal; the caller then closes the store. `terminal` (pi-tui's
- * Terminal: start/stop) and `saveImage` are injectable for tests; `signal` stops it.
+ * Terminal: start/stop), `deliver` and `saveImage` are injectable for tests; `signal` stops it.
  */
 export function runThread({
   store,
@@ -155,6 +166,7 @@ export function runThread({
   output = process.stdout,
   terminal = null,
   saveImage = saveClipboardImage,
+  deliver = deliverInWorker,
   hide = null,
   platform = process.platform,
   pollMs = POLL,
@@ -176,11 +188,12 @@ export function runThread({
   editor.focused = true;
   editor.setAutocompleteProvider(slashCommands);
   const images = attachments(dbPath, id);
-  const printed = new Set();
   // Everything above the editor, so a width change can reprint it: the terminal reflows
   // rows on resize (a hidden thread is resized when first shown), which leaves the old
   // editor region impossible to erase in place and the padding in the wrong places.
-  const shown = [];
+  let shown = [];
+  let pending = null;
+  let unconfirmed = false;
   let header = "";
   let lastWidth = 0;
   let request = null;
@@ -200,6 +213,38 @@ export function runThread({
   const write = (text) => output.write(`\x1b[?2026h${text}\x1b[?2026l`);
   const value = () => editor.getExpandedText();
 
+  // The last position selects the normal editor. Nonempty drafts always own the keys,
+  // even if another set of choices arrives while the person is typing.
+  let selected = 0;
+  const latestChoices = () => shown.at(-1)?.choices ? shown.at(-1) : null;
+
+  function pickerLines(message, w) {
+    const custom = Boolean(value()) || selected === message.choices.length || pasting;
+    const room = Math.max(1, w - 3);
+    const box = editor.render(Math.max(2, w - 1));
+    const rows = message.choices.map((_, i) => pi.wrapTextWithAnsi(choiceLabel(message, i), room));
+    const compact = rows.flat().length + box.length + 3 > (output.rows || 24);
+    const lines = [];
+    rows.forEach((parts, i) => {
+      const focused = !custom && i === selected;
+      if (compact && !focused) parts = [pi.truncateToWidth(choiceLabel(message, i), room)];
+      parts.forEach((part, j) => {
+        lines.push(focused ? (j ? "  " : cyan("› ")) + bold(part) : "  " + part);
+      });
+    });
+
+    // Keep pi-tui's normal width, cursor, scroll indicators and slash suggestions.
+    // Only the empty, inactive box should have no cursor.
+    if (!custom) box[1] = "";
+    const label = custom ? "── › Custom reply " : "── Custom reply ";
+    const divider = gold(pi.truncateToWidth(label + "─".repeat(Math.max(0, w - 1 - label.length)), w - 1));
+    if (box[0].includes("↑")) box.unshift(divider);
+    else box[0] = divider;
+    const help = custom ? "Enter sends · Shift+Enter adds a line" : "↑↓ choose · Enter sends · Or type your own reply";
+    lines.push("", ...box, pi.truncateToWidth(status || dim(help), w - 1));
+    return lines;
+  }
+
   function eraseRegion() {
     if (!drawn) return "";
     drawn = false;
@@ -209,9 +254,17 @@ export function runThread({
   function regionText() {
     if (finished) return "";
     const w = width();
-    const rendered = editor.render(Math.max(2, w - 1));
-    const lines = status ? [rendered[0], status.slice(0, w - 1), ...rendered.slice(1)] : rendered;
+    const offered = latestChoices();
+    let lines;
+    if (offered && !pending) {
+      lines = pickerLines(offered, w);
+    } else {
+      lines = editor.render(Math.max(2, w - 1));
+      const note = pending ? cyan("Sending… · Read-only · Esc hides · Herdr Core may wait for unsent text") : status;
+      if (note) lines.splice(1, 0, pi.truncateToWidth(note, w - 1));
+    }
     let row = lines.findIndex((line) => line.includes(CURSOR));
+    const cursor = row === -1 ? "\x1b[?25l" : "\x1b[?25h";
     let col = 0;
     if (row === -1) row = lines.length - 1;
     else col = pi.visibleWidth(lines[row].slice(0, lines[row].indexOf(CURSOR)).replace(PI_MARKER, ""));
@@ -219,27 +272,41 @@ export function runThread({
     const up = clean.length - 1 - row;
     cursorInRegion = row;
     drawn = true;
-    return `${clean.join("\r\n")}${up ? `\x1b[${up}A` : ""}\x1b[${col + 1}G`;
+    return `${cursor}${clean.join("\r\n")}${up ? `\x1b[${up}A` : ""}\x1b[${col + 1}G`;
   }
 
   const render = () => { if (!finished) write(eraseRegion() + regionText()); };
   const print = (text) => write(eraseRegion() + crlf(text) + regionText());
   const markdownFailed = (error) => { status = red(`Markdown not rendered: ${error.message}`); };
-  const transcript = () => crlf(header + shown.map((message) => formatMessage(message, width(), markdownFailed)).join(""));
+  // The latest choices live in the redraw region. Commit them to native
+  // scrollback once, when the next message takes their place.
+  function transcriptFrom(start) {
+    const previous = shown[start - 1];
+    const history = previous?.choices ? historicalChoices(previous, width()).join("\n") + "\n\n" : "";
+    return history + shown.slice(start).map(message =>
+      formatMessage(message === latestChoices() ? { ...message, choices: null } : message, width(), markdownFailed)
+    ).join("");
+  }
 
   function resized() {
     if (finished) return;
     if (width() === lastWidth) return render();
+    reprint();
+  }
+
+  function reprint() {
     lastWidth = width();
     drawn = false;
     header = heading();
     editor.invalidate();
-    write(`\x1b[2J\x1b[3J\x1b[H${transcript()}${regionText()}`);
+    write(`\x1b[2J\x1b[3J\x1b[H${crlf(header + transcriptFrom(0))}${regionText()}`);
   }
 
   function saveDraft() {
     clearTimeout(draftTimer);
     draftTimer = null;
+    // pi-tui cleared the editor on Enter. That empty value isn't a new draft.
+    if (pending) return;
     const body = value();
     if (body === savedDraft || !request || request.status === "resolved") return;
     try {
@@ -266,7 +333,8 @@ export function runThread({
     terminal.stop();
     output.write("\x1b[?25h");
     if (ownsTerminal) process.stdin.pause();
-    finish();
+    // Don't abandon an hc send or close out the thread before finalization.
+    finish(pending?.done);
   }
 
   function refresh() {
@@ -280,57 +348,81 @@ export function runThread({
     }
     if (!thread) return stop("This request no longer exists.");
     request = thread;
-    const fresh = thread.messages.filter((message) => !printed.has(message.id));
-    for (const message of fresh) {
-      printed.add(message.id);
-      shown.push(message);
+    // Don't print a pending reply as submitted. If a follow-up arrived during
+    // the hold, insert the finalized reply before it in the transcript.
+    const previous = shown;
+    shown = thread.messages.filter((message) => message.delivery_status !== "pending");
+    // A worker may have stopped after hc submitted but before finalization.
+    // Keep the draft, but don't let another Enter reserve or rewrite it.
+    unconfirmed = shown.length !== thread.messages.length;
+    if (previous.at(-1)?.id !== shown.at(-1)?.id) selected = 0;
+    if (previous.length && previous.at(-1).id !== shown[previous.length - 1]?.id) reprint();
+    else if (shown.length > previous.length) {
+      print(transcriptFrom(previous.length));
     }
-    if (fresh.length) print(fresh.map((message) => formatMessage(message, width(), markdownFailed)).join(""));
     if (thread.status === "resolved") stop("Resolved.");
+    return thread;
   }
 
-  // pi-tui's Editor has already cleared itself (and its undo stack) when this runs.
+  // Both paths arrive with an empty editor: pi-tui clears on submit, and
+  // a highlighted choice can only be sent while there is no custom draft.
   function send(submitted) {
     const text = submitted.replace(/\s+$/, "");
-    if (!text.trim() || !request) return;
+    if (!text.trim() || !request || pending) return;
+    if (pasting) {
+      restore(text);
+      status = dim("Pasting an image; press Enter when it finishes.");
+      return;
+    }
     const suggestResolve = text.trim() === "/resolve";
     let draft;
     try {
       // "/resolve" is a command, not a draft: clear it rather than keep it as one.
       draft = store.setDraft({ id, body: suggestResolve ? "" : text });
-      savedDraft = suggestResolve ? "" : text;
+      savedDraft = draft.body;
+      draftFailed = false;
     } catch (error) {
       restore(text);
       status = red(error.message);
       return render();
     }
-    status = dim("Sending… (Herdr Core waits while the agent's prompt has unsent text)");
+    pending = { hidden: false };
+    pending.done = submit(draft, suggestResolve).catch((error) => stop(error.message));
+  }
+
+  async function submit(draft, suggestResolve) {
+    let result;
+    try {
+      result = await deliver({
+        store,
+        core,
+        id,
+        kind: suggestResolve ? "resolve" : "message",
+        body: images ? images.expand(draft.body) : draft.body,
+        expectedRevision: request.revision,
+        draftRevision: draft.revision,
+      });
+    } catch (error) {
+      // Either a refusal before reservation or an interrupted delivery.
+      result = { error };
+    }
+    if (finished) return;
+    const current = refresh();
+    if (finished) return;
+    const { hidden } = pending;
+    pending = null;
+    const submitted = result.delivery === "submitted";
+    status = submitted ? "" : red(result.error?.message ?? "Not delivered.");
+    if (!result.delivery && (!current || unconfirmed)) {
+      status = red("Delivery not confirmed. Check the agent before retrying.");
+    }
+    // Finalization deletes only the sent revision. Keep a newer draft, even
+    // when the send succeeded, and never hide a follow-up or a reopened dialog.
+    savedDraft = current?.draft.body ?? (submitted ? "" : draft.body);
+    if (savedDraft) restore(savedDraft);
     render();
-    // Let the frame reach the terminal before the synchronous send blocks.
-    setImmediate(() => {
-      let result = null;
-      let failure = "";
-      try {
-        result = deliverHuman({
-          store,
-          core,
-          id,
-          kind: suggestResolve ? "resolve" : "message",
-          body: suggestResolve ? "" : images ? images.expand(text) : text,
-          expectedRevision: store.requireRequest(id).revision,
-          draftRevision: suggestResolve ? null : draft.revision,
-        });
-        failure = result.delivery === "submitted" ? "" : result.error?.message ?? "Not delivered.";
-      } catch (error) {
-        failure = error.message;
-      }
-      if (failure && value() === "" && !suggestResolve) restore(text);
-      status = failure ? red(failure) : "";
-      savedDraft = result?.delivery === "submitted" ? "" : value();
-      refresh();
-      render();
-      if (result?.delivery === "submitted" && !suggestResolve) hide();
-    });
+    if (submitted && !suggestResolve && !hidden && !savedDraft && current?.status === "waiting-agent" &&
+        current.revision === result.request.revision) hide();
   }
 
   function restore(text) {
@@ -350,6 +442,7 @@ export function runThread({
     try {
       const n = images.next();
       if (await saveImage(images.path(n), { platform })) {
+        if (finished) return;
         editor.insertTextAtCursor(`[image ${n}]`);
         status = "";
       } else {
@@ -365,6 +458,35 @@ export function runThread({
 
   function onInput(data) {
     if (finished || pi.isKeyRelease(data)) return;
+    if (pending) {
+      if (pi.matchesKey(data, "escape")) {
+        pending.hidden = true;
+        hide();
+      }
+      return;
+    }
+    if (unconfirmed && pi.matchesKey(data, "enter")) {
+      refresh();
+      if (unconfirmed) status = red("Delivery not confirmed. Check the agent before retrying.");
+      return render();
+    }
+    const offered = latestChoices();
+    if (offered && pi.matchesKey(data, "enter") && pi.isKeyRepeat(data)) return;
+    if (offered && !value() && !pasting) {
+      const count = offered.choices.length;
+      const step = pi.matchesKey(data, "up") ? -1 : pi.matchesKey(data, "down") ? 1 : 0;
+      if (step) {
+        selected = (selected + step + count + 1) % (count + 1);
+        return render();
+      }
+      if (pi.matchesKey(data, "enter")) {
+        const choice = offered.choices[selected];
+        // Only send the highlighted text we displayed. A follow-up may
+        // already be in SQLite but not yet drawn by the watcher.
+        if (choice && refresh() && !finished && offered.id === latestChoices()?.id) send(choice.trim());
+        return render();
+      }
+    }
     // With suggestions open, Esc closes them and Enter on a partial command only accepts
     // the suggestion (as Tab does), so "/re" + Enter fills in "/resolve" rather than
     // resolving at once. A fully typed "/resolve" + Enter still resolves.
@@ -390,6 +512,7 @@ export function runThread({
 
   editor.onSubmit = send;
   editor.onChange = () => {
+    if (latestChoices() && !value()) selected = latestChoices().choices.length;
     if (!restoring && !draftFailed) status = "";
     clearTimeout(draftTimer);
     draftTimer = setTimeout(saveDraft, DRAFT_DELAY);
@@ -426,9 +549,14 @@ export function runThread({
   refresh();
   render();
 
-  for (const name of ["SIGTERM", "SIGHUP", "SIGINT"]) process.once(name, () => stop());
-  signal?.addEventListener("abort", () => stop(), { once: true });
-  return done;
+  const signals = ["SIGTERM", "SIGHUP", "SIGINT"];
+  const quit = () => stop();
+  for (const name of signals) process.on(name, quit);
+  signal?.addEventListener("abort", quit, { once: true });
+  return done.finally(() => {
+    for (const name of signals) process.off(name, quit);
+    signal?.removeEventListener("abort", quit);
+  });
 }
 
 function defaultHide(mod, id, onError) {

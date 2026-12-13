@@ -1,19 +1,29 @@
 # Super Agent
 
-A threaded human-in-the-loop inbox for [Herdr](https://herdr.dev). You run one main agent, the lead, which orchestrates agents across your projects. Their reports land in the lead's terminal, which is why a question asked there gets buried and your half-typed answer collides with incoming text. With Super Agent, the lead opens a **request** instead. The request appears with its own thread under the lead in the Agents sidebar. You answer it there, away from the noise, and the reply is delivered back to the lead's conversation with its ID.
+An agent inbox for [Herdr](https://herdr.dev). Each question from your main agent gets a separate thread and a saved draft. Start a reply, answer another request, then come back to exactly what you were typing.
+
+## Quick start
+
+Use a local Pi, Claude Code or Codex session in Herdr 0.1.16+ with herdr-core and Node.js 22.19+. Ask your agent in Herdr:
 
 ```text
-Agents
-  lead  S                                  ◌
-  ├ ● billing-api: pick the retry schedule   ← a request (new)
-  ├ ○ storefront: how to roll out checkout   ← waiting for your reply
-  ├ ⚙ billing-api                            ← a child agent
-  └ ⚙ storefront
+Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/ergunozyurt/herdr-super-agent
 ```
+
+Setup [clones your layout and installs a launcher and skills](#what-it-runs-and-changes-on-your-machine) after you approve. No new account or external service is needed. [Manual install](#install) · [Update](#update) · [Uninstall](#uninstall)
+
+1. In **Agents**, right-click a main agent → **Enable Super Agent**. Confirm and wait for **…** to become **S**. Only that session is enabled.
+2. Try telling it: *Use Super Agent to ask me whether I want a short or detailed summary.*
+3. Open the request beneath the agent. Type a draft, press **Esc**, then reopen it. **Enter** sends your reply to that agent.
+
+![Two questions from the same agent, each with a separate draft](preview.png)
 
 ## See it in action
 
-A real session: one lead, three repos, a child agent in each.
+One main agent (the lead) coordinates three child agents. Their reports go to the lead. Only questions the lead explicitly sends you appear in your inbox.
+
+<details>
+<summary>Follow a real session in six screenshots</summary>
 
 **1. One lead, three repos.** Each project gets its own agent. The lead coordinates them.
 
@@ -39,12 +49,17 @@ A real session: one lead, three repos, a child agent in each.
 
 ![The lead's summary with only one open request left in the sidebar](docs/images/06-resolved.png)
 
+</details>
+
 ## What it does
 
 - Lets the person explicitly enable or disable Super Agent for one main agent session from that agent's context menu; other agents remain unchanged. Disabling tells the agent first, retires active requests, and rejects later Super Agent commands until re-enabled.
 - Nests requests beneath the main agent that opened them, coloured by state: new, waiting for you, waiting for the agent. Folding the agent’s helpers hides its child terminals but leaves requests visible.
+- Marks requests with saved text **Draft**. With the Agents panel shown, use **Super Agent → Next request** in the command palette to cycle through live requests that need you. Switching keeps each draft in its own thread.
 - Raises one toast and Herdr's "blocked" sound for each new request or follow-up, respecting Herdr's sound settings.
-- Opens each request's thread in its own terminal, shown in a dialog over the current tab: native scrollback, agent messages rendered as markdown, a multi-line [pi-tui](https://github.com/earendil-works/pi) editor with terminal-style keys and undo, image paste with Ctrl+V (macOS), and drafts saved as you type. Long lines wrap at words without inserting newlines, so copied paragraphs stay whole. Esc hides it; a successful reply hides the dialog automatically, while **keep** leaves it visible as a tab. The thread stays until the request is resolved.
+- Opens each request's thread in its own terminal, shown in a dialog over the current tab: native scrollback, agent messages rendered as markdown, a multi-line [pi-tui](https://github.com/earendil-works/pi) editor with terminal-style keys and undo, image paste with Ctrl+V (macOS), and drafts saved as you type. Long lines wrap at words without inserting newlines, so copied paragraphs stay whole. Esc hides it. A successful reply normally hides the dialog; **keep** leaves it visible as a tab. The thread stays until the request is resolved.
+- When the agent offers choices, **↑/↓** highlights one and **Enter sends it immediately**. Start typing or paste to switch to **Custom reply** in the regular editor below the gold divider. Enter sends your text instead. A recommendation is just a label.
+- While Herdr Core waits to deliver a reply, the editor is read-only. **Esc** hides the dialog without cancelling delivery. A failed send keeps your draft. If delivery times out, check the agent before sending again: the reply might still arrive.
 - Lets either side resolve. The agent is told when you resolve and can reopen the request by following up.
 - Hides requests and ends their thread terminals when the origin process disappears, while preserving messages and drafts; the same resumed enabled session restores them lazily on its next Super Agent command.
 - Delivers replies only to the origin agent's current verified process, never forcing input into a blocked agent or a bare shell.
@@ -57,13 +72,7 @@ A real session: one lead, three repos, a child agent in each.
 
 ## Install
 
-Ask your agent in Herdr:
-
-```text
-Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/ergunozyurt/herdr-super-agent
-```
-
-Or install by hand from a clone of this repository:
+To install by hand instead of using the [quick start](#quick-start), run these commands from a clone of this repository:
 
 ```bash
 cp -R mods/super-agent ~/.config/herdr-app/mods/super-agent
@@ -139,10 +148,13 @@ After the person enables Super Agent for the session, run the registration comma
 
 ```bash
 herdr-super-agent register
-herdr-super-agent ask --title "Choose deployment target" --body "Staging or production?"
-herdr-super-agent append <request> --body "One more consideration…"
+herdr-super-agent ask --title "Release notes" --body "What should the release headline say?"
+herdr-super-agent append <request> --body "Where should the headline appear?" \
+  --choices '["Changelog only","Changelog and blog"]'
 herdr-super-agent resolve <request>
 ```
+
+Default to a free-text reply, especially for wording, feedback or explanations. Only offer choices when a short list of alternatives helps. Both `ask` and `append` accept optional `--choices` (2–6 distinct single-line replies of up to 100 characters each) and an optional 1-based `--recommend` index. Always include the question in `--body`. Labels must be unique after trimming. Control characters, the `/resolve` command and `[image N]` markers are reserved. The person can send a custom reply instead.
 
 Only enabled top-level agents can open requests. Session registration uses `PI_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, or Codex's root `CODEX_SESSION_ID`; Codex also requires `CODEX_THREAD_ID` to match so internal descendants cannot contact the user. A recognized provider process without its metadata is rejected. Agent apps without a session integration retain the legacy process-bound behavior for compatibility. Replies arrive as `[super-agent reply request=… message=…]` followed by the text.
 

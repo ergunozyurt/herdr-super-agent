@@ -6,6 +6,9 @@ import { agents, terminals, machines, run, settings, theme, shared, setShared, o
 import { AgentList } from "./agent-list.js";
 import { InboxClient } from "./inbox-client.js";
 import { HEARTBEAT } from "./thread-bar.js";
+import { RequestCycle, bindingLive, needsReply, requestAvailable, sidebarRequest } from "./request-navigation.js";
+
+const listedTerminals = () => new Map(terminals().map(terminal => [terminal.address, terminal]));
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -32,6 +35,12 @@ const SORTS = [
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 
 export class AgentsController {
+  // Commands reach every shown copy. Share one dialog and one opener across copies
+  // of this mod, not across restarts. A hidden thread keeps its own live editor.
+  static cycle = new RequestCycle();
+  static opening = null;
+  static shownThread = null;
+
   init(_props, cx) {
     this.options = props() ?? {};
     this.client = new InboxClient(this.options);
@@ -39,9 +48,6 @@ export class AgentsController {
     this.inbox = { revision: 0, requests: [], sessions: [], pendingEnablements: [] };
     this.list = new AgentList(cx, !checking(), this);
     this.missingSince = new Map();
-    // Request id → overlay id, for thread terminals this copy is showing.
-    this.shownThreads = new Map();
-    this.openingThreads = new Set();
     // Terminal → "enable" or "disable", while that command runs (the agent menu shows it).
     this.toggling = new Map();
     this.startedAt = Date.now();
@@ -71,12 +77,11 @@ export class AgentsController {
           cx.spawn(async (cx) => this.toggle(action, rest.join("-"), cx));
           continue;
         }
-        // A toast's action.
-        if (!command.startsWith("open-")) continue;
-        const id = command.slice(5);
-        const request = this.inbox.requests.find((item) => item.id === id && item.status !== "resolved");
-        if (request && this.requestAvailable(request)) await this.showThread(request, cx);
-        cx.notify();
+        // Only explicit actions change threads, never an inbox refresh.
+        if (command === "next-request" || command.startsWith("open-")) {
+          const id = command === "next-request" ? null : command.slice(5);
+          cx.spawn(async (cx) => this.showThread(id, cx));
+        }
       }
     });
     // Once a start: rebuild a Super Agent layout Herdr's update left behind, and say what it
@@ -111,8 +116,9 @@ export class AgentsController {
 
   // The Dock badge (macOS): how many requests wait on the person. Set only when it changes.
   updateBadge() {
+    const listed = listedTerminals();
     const waiting = this.inbox.requests.filter(
-      (request) => (request.status === "unread" || request.status === "waiting-human") && this.requestAvailable(request),
+      (request) => needsReply(request) && requestAvailable(request, listed),
     ).length;
     const text = waiting ? String(waiting) : null;
     if (text === this.badge) return;
@@ -121,6 +127,7 @@ export class AgentsController {
   }
 
   close() {
+    if (AgentsController.opening === this) AgentsController.opening = null;
     if (this.badge) setBadge(null);
   }
 
@@ -144,19 +151,25 @@ export class AgentsController {
     }
   }
 
+  async snapshot() {
+    const snapshot = await this.client.snapshot();
+    return { ...snapshot, requests: snapshot.requests.map(sidebarRequest) };
+  }
+
   async refresh(cx, alerts) {
     try {
-      const next = await this.client.snapshot();
+      const next = await this.snapshot();
       const changed = next.revision !== this.inbox.revision;
       let notifications = [];
       if (alerts && changed) notifications = (await this.client.claimNotifications(null)).notifications;
       if (changed) this.inbox = next;
       // A thread on screen is being read: no toast for it, and new messages count as read.
       this.loaded = true;
+      const listed = listedTerminals();
       notifications = notifications.filter((item) => {
         if (this.onScreen(item.request_id)) return false;
         const request = next.requests.find((candidate) => candidate.id === item.request_id);
-        return request && this.requestAvailable(request);
+        return request && requestAvailable(request, listed);
       });
       for (const request of this.inbox.requests) {
         if (request.status === "unread" && this.onScreen(request.id)) await this.client.read(request).catch(() => {});
@@ -190,9 +203,9 @@ export class AgentsController {
     }
     this.pruning = true;
     try {
-      const listedTerminals = new Map(terminals().map((terminal) => [terminal.address, terminal]));
+      const listed = listedTerminals();
       for (const request of requests) {
-        if (this.requestAvailable(request, listedTerminals)) {
+        if (requestAvailable(request, listed)) {
           this.missingSince.delete(request.id);
           continue;
         }
@@ -211,43 +224,30 @@ export class AgentsController {
     }
   }
 
-  requestAvailable(request, listed = null) {
-    return this.bindingLive({ terminal: request.origin_terminal, app: request.origin_app, pid: request.origin_pid }, listed);
-  }
-
-  // Whether `terminal` still runs the agent process recorded as {app, pid}.
-  bindingLive({ terminal: address, app, pid }, listed = null) {
-    const byAddress = listed ?? new Map(terminals().map((terminal) => [terminal.address, terminal]));
-    const terminal = byAddress.get(address);
-    const currentApp = terminal?.report?.app ?? terminal?.app ?? terminal?.program?.key ?? null;
-    const currentPid = terminal?.foreground?.pid ?? null;
-    return Boolean(
-      terminal &&
-      terminal.state === "live" &&
-      terminal.status &&
-      currentApp === app &&
-      currentPid === pid
-    );
-  }
-
   // The live terminal running a request's thread, if any.
   threadTerminal(requestId) {
     return terminals().find((terminal) => terminal.labels?.["super-agent.request"] === requestId && terminal.state === "live")?.address ?? null;
   }
 
-  // Shows a request's thread terminal in a dialog, starting it first if needed. The terminal
-  // outlives the dialog: Esc only hides it, and it ends when the agent resolves the request.
   // The name the sidebar shows for a request's agent.
   agentName(request) {
     const agent = agents().find((item) => item.address === request.origin_terminal);
     return agent?.space_name || agent?.tab_name || agent?.program?.name || request.origin_app;
   }
 
-  async showThread(request, cx) {
-    if (!this.requestAvailable(request)) return;
-    if (this.openingThreads.has(request.id)) return;
-    this.openingThreads.add(request.id);
+  // A row or toast supplies an ID; Next request selects from a fresh snapshot.
+  async showThread(id, cx) {
+    if (AgentsController.opening) return;
+    AgentsController.opening = this;
     try {
+      const next = id === null;
+      const inbox = next ? await this.snapshot() : this.inbox;
+      const listed = listedTerminals();
+      const request = next
+        ? AgentsController.cycle.next(inbox.requests, listed)
+        : inbox.requests.find(item => item.id === id);
+      if (next && !request) notify({ title: "No requests need your reply", level: "info" });
+      if (!request || request.status === "resolved" || !requestAvailable(request, listed)) return;
       const agent = this.agentName(request);
       let address = this.threadTerminal(request.id);
       // The app's terminal list can lag core by a moment after a thread ends; ask core.
@@ -264,9 +264,16 @@ export class AgentsController {
         // The app hears about a new terminal shortly after core starts it.
         for (let i = 0; i < 60 && !terminals().some((terminal) => terminal.address === address); i += 1) await cx.sleep(50);
       }
-      // Showing it again replaces the dialog rather than stacking a second one.
-      this.hideThread(request.id);
-      this.shownThreads.set(request.id, openOverlay({
+      // Don't switch away from the current editor if the target changed or disappeared
+      // while its terminal was starting. Closing the old dialog does not end its terminal.
+      const current = this.inbox.revision > inbox.revision
+        ? this.inbox.requests.find(item => item.id === request.id)
+        : request;
+      const live = listedTerminals();
+      if (!current || current.status === "resolved" || (next && !needsReply(current)) || !requestAvailable(current, live)) return;
+      if (live.get(address)?.state !== "live") throw new Error("The thread terminal is not available.");
+      if (AgentsController.shownThread) this.hideThread(AgentsController.shownThread.id);
+      const overlay = openOverlay({
         kind: "dialog",
         key: `super-agent-${request.id}`,
         width: 760,
@@ -285,13 +292,15 @@ export class AgentsController {
             { type: "block", content: { terminal: address } },
           ],
         },
-      }));
-      if (request.status === "unread") await this.client.read(request).catch(() => {});
+      });
+      AgentsController.shownThread = { id: request.id, overlay };
+      AgentsController.cycle.opened(request.id);
+      if (current.status === "unread") await this.client.read(current).catch(() => {});
       this.error = null;
     } catch (error) {
       this.error = error.message;
     } finally {
-      this.openingThreads.delete(request.id);
+      if (AgentsController.opening === this) AgentsController.opening = null;
       cx.notify();
     }
   }
@@ -313,10 +322,16 @@ export class AgentsController {
   }
 
   hideThread(requestId) {
-    const overlay = this.shownThreads.get(requestId);
-    this.shownThreads.delete(requestId);
-    if (overlay) {
-      try { closeOverlay(overlay); } catch {}
+    const shown = AgentsController.shownThread;
+    if (shown?.id !== requestId) return;
+    AgentsController.shownThread = null;
+    try { closeOverlay(shown.overlay); } catch {}
+    // A follow-up to the previous thread must not count as read during its last heartbeat.
+    const key = `${this.options.mod}.visible`;
+    const visible = shared(key);
+    if (visible?.[requestId]) {
+      const { [requestId]: removed, ...remaining } = visible;
+      setShared(key, remaining);
     }
   }
 
@@ -499,7 +514,7 @@ export class AgentsController {
       .cursor_pointer()
       .hover((el) => el.bg(t.hover))
       .tooltip(label)
-      .on_click((_event, cx) => cx.spawn(async (cx) => this.showThread(request, cx)))
+      .on_click((_event, cx) => cx.spawn(async (cx) => this.showThread(request.id, cx)))
       .child(div().self_start().mt(-4).w(9).h(17).mr(4).flex_none()
         .when(Boolean(branch), (el) => el.border_l(1.5).border_color(t.input))
         .when(branch === "└" || branch === "├", (el) => el.border_b(1.5).rounded_bl(6)))
@@ -509,7 +524,8 @@ export class AgentsController {
       .child(div().flex_1().min_w(0).truncate()
         .when(unread, (el) => el.font_semibold())
         .text_color(unread || waitingHuman ? t.foreground : t.muted)
-        .child(request.title));
+        .child(request.title))
+      .when(request.hasDraft, el => el.child(div().flex_none().text_size(11).text_color(t.muted).child("Draft")));
   }
 
   // Take one snapshot for both the status marks and the request rows. Never
@@ -523,17 +539,17 @@ export class AgentsController {
     }
     for (const session of this.inbox.sessions) {
       const item = items.get(session.terminal);
-      if (item && session.enabled && this.bindingLive(session, listed)) item.enabled = true;
+      if (item && session.enabled && bindingLive(listed.get(session.terminal), session.app, session.pid)) item.enabled = true;
     }
     for (const pending of this.inbox.pendingEnablements) {
       const item = items.get(pending.terminal);
-      if (item && this.bindingLive(pending, listed)) item.pending = true;
+      if (item && bindingLive(listed.get(pending.terminal), pending.app, pending.pid)) item.pending = true;
     }
     for (const request of this.inbox.requests) {
       const item = items.get(request.origin_terminal);
-      if (!item || request.status === "resolved" || !this.requestAvailable(request, listed)) continue;
+      if (!item || request.status === "resolved" || !requestAvailable(request, listed)) continue;
       item.requests.push(request);
-      if (request.status !== "waiting-agent") item.needsYou = true;
+      if (needsReply(request)) item.needsYou = true;
     }
     return items;
   }

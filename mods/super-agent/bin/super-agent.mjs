@@ -8,14 +8,14 @@ import { CoreClient, CoreError } from "../lib/core.mjs";
 import { deliverHuman, publicError as errorFields } from "../lib/delivery.mjs";
 import { requireSessionIdentity, sessionIdentity, supportsSessionIdentity } from "../lib/identity.mjs";
 import { followHerdr, followWarnings } from "../lib/follow.mjs";
-import { ConflictError, InboxStore } from "../lib/store.mjs";
+import { ConflictError, InboxStore, validateChoices } from "../lib/store.mjs";
 
 const file = fileURLToPath(import.meta.url);
 const installedName = basename(dirname(dirname(file)));
 const appHome = process.env.HERDR_APP_HOME ?? join(homedir(), ".config", "herdr-app");
 const dbPath = process.env.SUPER_AGENT_DB ?? join(appHome, "data", installedName, "inbox.sqlite");
 
-const VALUE_OPTIONS = new Set(["title", "body", "expected-revision", "draft-revision", "open", "ids", "agent-name", "layout"]);
+const VALUE_OPTIONS = new Set(["title", "body", "choices", "recommend", "expected-revision", "draft-revision", "open", "ids", "agent-name", "layout"]);
 
 function herdrApp(args) {
   const result = spawnSync(process.env.SUPER_AGENT_HERDR_APP ?? "herdr-app", args, { encoding: "utf8", env: { ...process.env, HERDR_APP_HOME: appHome } });
@@ -34,13 +34,25 @@ function parse(argv) {
       continue;
     }
     const key = part.slice(2);
+    if (key === "choices" || key === "recommend") {
+      if (command !== "ask" && command !== "append") {
+        throw Object.assign(new Error(`--${key} is only for ask and append.`), { code: "usage" });
+      }
+      if (Object.hasOwn(options, key)) throw Object.assign(new Error(`Duplicate --${key}.`), { code: "usage" });
+    }
     if (!VALUE_OPTIONS.has(key)) {
+      if ((command === "ask" || command === "append") && key !== "help") {
+        throw Object.assign(new Error(`Unknown option: --${key}.`), { code: "usage" });
+      }
       options[key] = true;
       continue;
     }
     if (i + 1 >= rest.length) throw Object.assign(new Error(`Missing value for --${key}.`), { code: "usage" });
     options[key] = rest[i + 1];
     i += 1;
+  }
+  if ((command === "ask" && positional.length) || (command === "append" && positional.length > 1)) {
+    throw Object.assign(new Error(`Unexpected argument for ${command}.`), { code: "usage" });
   }
   return { command, positional, options };
 }
@@ -56,6 +68,25 @@ function number(value, name) {
   const parsed = Number(value);
   if (!Number.isInteger(parsed)) throw Object.assign(new Error(`Invalid --${name}.`), { code: "usage" });
   return parsed;
+}
+
+function agentMessage(options) {
+  const body = required(options.body, "body");
+  let choices;
+  if (options.choices !== undefined) {
+    try {
+      choices = JSON.parse(options.choices);
+    } catch {
+      throw Object.assign(new Error("--choices must be a JSON array of strings."), { code: "usage" });
+    }
+  }
+  if (options.recommend !== undefined && !/^[1-9]\d*$/.test(options.recommend)) {
+    throw Object.assign(new Error("--recommend must be a 1-based integer."), { code: "usage" });
+  }
+  const recommend = options.recommend === undefined ? null : Number(options.recommend);
+  // Reject invalid messages before adopting a legacy session or rebinding requests.
+  validateChoices(choices, recommend);
+  return { body, choices, recommend };
 }
 
 function print(value) {
@@ -103,8 +134,8 @@ async function main() {
     print({
       usage: [
         "herdr-super-agent register",
-        "herdr-super-agent ask --title <title> --body <message>",
-        "herdr-super-agent append <request> --body <message>",
+        `herdr-super-agent ask --title <title> --body <message> [--choices '["First","Second"]' [--recommend 2]]`,
+        `herdr-super-agent append <request> --body <message> [--choices '["First","Second"]' [--recommend 2]]`,
         "herdr-super-agent resolve <request>",
         "herdr-super-agent follow-herdr [--layout <name>] [--refresh-layout] [--dry-run]",
       ],
@@ -148,7 +179,10 @@ async function main() {
           "Before asking the user any question or requesting a decision, approval, confirmation, or sign-off—including carry-over and side questions—open a request first.",
           "Use ask once, append for substantive follow-ups, and resolve when no user input remains. Do not duplicate request messages in the terminal.",
           "Keep channel mechanics silent: do not say you opened, moved, copied, mirrored, or posted something to Super Agent unless a command fails or the user explicitly asks.",
-          "Write request bodies for scanning: short paragraphs, blank lines between sections, and bullets for options; end with one direct question.",
+          "Use short paragraphs and end with one direct question.",
+          "For ask and append, default to a free-text reply. Omit --choices and --recommend for names, wording, feedback, or explanations.",
+          "Only offer choices when a few clear alternatives make answering easier.",
+          `Example: --choices '["Staging","Production"]' (2–6 replies). Optional: --recommend 2 (1-based).`,
           "After a reply, act on it. Append only when the user needs a substantive follow-up or you need more input; otherwise resolve.",
         ].join("\n"));
       } catch (error) {
@@ -194,6 +228,7 @@ async function main() {
     }
 
     if (command === "ask") {
+      const message = agentMessage(options);
       const current = core.currentOrigin({ requireTopLevel: true });
       const identity = sessionIdentity(current.app);
       const authorized = store.authorizeSession({ identity, origin: current }) ?? current;
@@ -201,7 +236,7 @@ async function main() {
       const request = store.createRequest({
         origin,
         title: required(options.title, "title"),
-        body: required(options.body, "body"),
+        ...message,
       });
       print({ request: request.id });
       return;
@@ -209,14 +244,11 @@ async function main() {
 
     if (command === "append") {
       const id = required(positional[0], "request");
+      const message = agentMessage(options);
       const current = core.currentOrigin({ requireTopLevel: true });
       const identity = sessionIdentity(current.app);
       const origin = authorizeRequestCommand(store, core, { id, identity, origin: current });
-      const result = store.appendAgent({
-        id,
-        origin,
-        body: required(options.body, "body"),
-      });
+      const result = store.appendAgent({ id, origin, ...message });
       print({ request: result.request.id, revision: result.request.revision });
       return;
     }

@@ -12,6 +12,44 @@ export const RECONCILE_AFTER = SEND_TIMEOUT + 90_000;
 const ACTIVE = new Set(["unread", "waiting-human", "waiting-agent"]);
 const DELIVERY = new Set(["pending", "submitted", "failed", "unknown"]);
 
+// Choices belong to one agent message, never to the whole request.
+const MESSAGE_QUERY = `
+  SELECT m.*, c.choices, c.recommend FROM messages m
+  LEFT JOIN message_choices c ON c.message_id = m.id
+`;
+
+function decodeMessage(row) {
+  if (row.choices != null) row.choices = JSON.parse(row.choices);
+  return row;
+}
+
+export function validateChoices(choices, recommend) {
+  if (choices === undefined) {
+    if (recommend != null) throw Object.assign(new Error("--recommend requires --choices."), { code: "usage" });
+    return;
+  }
+  if (!Array.isArray(choices) || choices.length < 2 || choices.length > 6) {
+    throw Object.assign(new Error("--choices must be a JSON array of 2–6 strings."), { code: "usage" });
+  }
+  const seen = new Set();
+  for (const label of choices) {
+    if (typeof label !== "string" || !/[^\s\p{Default_Ignorable_Code_Point}]/u.test(label) ||
+        /[\p{Cc}\p{Cs}\p{Bidi_Control}\u2028\u2029]/u.test(label) || [...label].length > 100) {
+      throw Object.assign(new Error("--choices requires nonblank, single-line strings of at most 100 characters without controls."), { code: "usage" });
+    }
+    // The editor trims replies, treats /resolve as a command and expands image markers anywhere.
+    const text = label.trim();
+    if (text === "/resolve" || /\[image \d+\]/.test(text)) {
+      throw Object.assign(new Error("--choices cannot contain /resolve or image markers."), { code: "usage" });
+    }
+    if (seen.has(text)) throw Object.assign(new Error("--choices must be unique."), { code: "usage" });
+    seen.add(text);
+  }
+  if (recommend != null && (!Number.isInteger(recommend) || recommend < 1 || recommend > choices.length)) {
+    throw Object.assign(new Error("--recommend must be a 1-based index into --choices."), { code: "usage" });
+  }
+}
+
 export class ConflictError extends Error {
   constructor(message = "The request changed; reload and try again.", code = "conflict") {
     super(message);
@@ -99,6 +137,12 @@ export class InboxStore {
         draft_revision INTEGER,
         revision INTEGER NOT NULL,
         created_at INTEGER NOT NULL
+      );
+
+      CREATE TABLE IF NOT EXISTS message_choices (
+        message_id TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+        choices TEXT NOT NULL,
+        recommend INTEGER
       );
 
       CREATE INDEX IF NOT EXISTS messages_request_revision
@@ -401,7 +445,7 @@ export class InboxStore {
     });
   }
 
-  createRequest({ origin, title, body, now = Date.now() }) {
+  createRequest({ origin, title, body, choices, recommend, now = Date.now() }) {
     return this.transaction(() => {
       const id = `req_${randomUUID()}`;
       const revision = this.nextRevision("request-created", id, now);
@@ -422,27 +466,38 @@ export class InboxStore {
         now,
         now,
       );
-      const message = this.insertMessage({ requestId: id, author: "agent", kind: "message", body, now });
+      const message = this.insertMessage({ requestId: id, author: "agent", body, choices, recommend, now });
       this.db.prepare("UPDATE requests SET revision = ? WHERE id = ?").run(message.revision, id);
       return this.request(id);
     });
   }
 
-  insertMessage({ requestId, author, kind = "message", body = "", deliveryStatus = null, draftRevision = null, now = Date.now() }) {
+  insertMessage({
+    requestId, author, kind = "message", body = "", choices, recommend = null,
+    deliveryStatus = null, draftRevision = null, now = Date.now(),
+  }) {
+    if (author === "agent" && (typeof body !== "string" || !body.length)) {
+      throw Object.assign(new Error("Missing --body."), { code: "usage" });
+    }
+    validateChoices(choices, recommend);
     const id = `msg_${randomUUID()}`;
     const revision = this.nextRevision(`${author}-${kind}`, requestId, now);
     this.db.prepare(`
       INSERT INTO messages(id, request_id, kind, author, body, delivery_status, draft_revision, revision, created_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `).run(id, requestId, kind, author, body, deliveryStatus, draftRevision, revision, now);
-    return this.db.prepare("SELECT * FROM messages WHERE id = ?").get(id);
+    if (choices) {
+      this.db.prepare("INSERT INTO message_choices(message_id, choices, recommend) VALUES (?, ?, ?)")
+        .run(id, JSON.stringify(choices), recommend);
+    }
+    return decodeMessage(this.db.prepare(`${MESSAGE_QUERY} WHERE m.id = ?`).get(id));
   }
 
-  appendAgent({ id, origin, body, now = Date.now() }) {
+  appendAgent({ id, origin, body, choices, recommend, now = Date.now() }) {
     return this.transaction(() => {
       const request = this.requireRequest(id);
       this.assertOwner(request, origin);
-      const message = this.insertMessage({ requestId: id, author: "agent", body, now });
+      const message = this.insertMessage({ requestId: id, author: "agent", body, choices, recommend, now });
       this.db.prepare(`
         UPDATE requests
         SET status = 'unread', unread = 1, revision = ?, updated_at = ?, resolved_at = NULL
@@ -558,8 +613,9 @@ export class InboxStore {
       this.requireRequest(id);
       const draft = this.getDraft(id);
       if (expectedRevision != null && draft.revision !== Number(expectedRevision)) throw new ConflictError("The draft changed; reload it.");
-      // Drafts have one writer (the thread terminal) and no other view, so saving one
-      // records no logical change and wakes no watcher.
+      // Only presence is visible in the sidebar. Wake watchers on a transition without
+      // changing the request's revision (delivery fence), state or position in the list.
+      if (Boolean(body) !== Boolean(draft.body)) this.nextRevision("draft-presence", id, now);
       const revision = draft.revision + 1;
       this.db.prepare(`
         INSERT INTO drafts(request_id, body, revision, updated_at)
@@ -652,7 +708,7 @@ export class InboxStore {
     return this.readTransaction(() => {
       const request = this.request(id);
       if (!request) return null;
-      const messages = this.db.prepare("SELECT * FROM messages WHERE request_id = ? ORDER BY revision, id").all(id);
+      const messages = this.db.prepare(`${MESSAGE_QUERY} WHERE m.request_id = ? ORDER BY m.revision, m.id`).all(id).map(decodeMessage);
       return { ...request, messages, draft: this.getDraft(id) };
     });
   }
@@ -660,7 +716,7 @@ export class InboxStore {
   snapshot() {
     return this.readTransaction(() => {
       const requests = this.db.prepare("SELECT * FROM requests ORDER BY updated_at DESC, id").all();
-      const messages = this.db.prepare("SELECT * FROM messages ORDER BY revision, id").all();
+      const messages = this.db.prepare(`${MESSAGE_QUERY} ORDER BY m.revision, m.id`).all().map(decodeMessage);
       const drafts = this.db.prepare("SELECT * FROM drafts ORDER BY request_id").all();
       const sessions = this.db.prepare(`
         SELECT s.agent_kind, s.session_id, s.enabled, s.created_at, s.updated_at,

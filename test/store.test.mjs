@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -81,6 +81,87 @@ test("request lifecycle supports read, reply, follow-up, and resolution", () => 
 
     const resolved = f.store.resolveAgent({ id: created.id, origin: owner, now: 6 });
     assert.equal(resolved.status, "resolved");
+  } finally {
+    f.close();
+  }
+});
+
+test("choices stay on their own messages across follow-ups and a reopen", () => {
+  const f = fixture();
+  try {
+    const choices = ["Staging", "Production"];
+    const { id } = f.store.createRequest({ origin: owner, title: "Deploy", body: "Where?", choices, recommend: 1 });
+    f.store.setDraft({ id, body: "Not yet" });
+    const regions = ["East", "West", "Both"];
+    const { message } = f.store.appendAgent({ id, origin: owner, body: "Which region?", choices: regions });
+    assert.deepEqual(message.choices, regions);
+    assert.equal(message.recommend, null);
+    f.store.appendAgent({ id, origin: owner, body: "Anything else?" });
+
+    const reopened = new InboxStore(f.store.path);
+    try {
+      const thread = reopened.thread(id);
+      assert.equal(thread.draft.body, "Not yet");
+      assert.deepEqual(thread.messages.map(({ choices, recommend }) => ({ choices, recommend })), [
+        { choices, recommend: 1 },
+        { choices: regions, recommend: null },
+        { choices: null, recommend: null },
+      ]);
+      assert.deepEqual(reopened.snapshot().requests[0].messages, thread.messages);
+    } finally {
+      reopened.close();
+    }
+  } finally {
+    f.close();
+  }
+});
+
+test("migrating a plain thread preserves its history and accepts new choices", () => {
+  const f = fixture();
+  try {
+    const { id, revision } = f.store.createRequest({ origin: owner, title: "Legacy", body: "Before upgrade" });
+    f.store.db.exec("DROP TABLE message_choices"); // pre-choices schema
+    f.store.migrate();
+    assert.equal(f.store.currentRevision(), revision);
+    const choices = ["🟢".repeat(100), "B", "C", "D", "E", "F"];
+    f.store.appendAgent({ id, origin: owner, body: "After upgrade", choices, recommend: 6 });
+    const [before, after] = f.store.thread(id).messages;
+    assert.equal(before.body, "Before upgrade");
+    assert.equal(before.choices, null);
+    assert.equal(before.recommend, null);
+    assert.deepEqual(after.choices, choices);
+    assert.equal(after.recommend, 6);
+  } finally {
+    f.close();
+  }
+});
+
+test("invalid choices and recommendations cannot create or change a request", () => {
+  const f = fixture();
+  try {
+    const ask = { origin: owner, title: "Choose", body: "Which?" };
+    const invalid = { code: "usage" };
+    for (const choices of [
+      null, "not an array", [], ["A"], ["A", "B", "C", "D", "E", "F", "G"],
+      ["A", 2], ["A", ""], ["A", "  "], ["A", "\u200b"], ["A", "A"], ["A", " A "], ["A", "b".repeat(101)],
+      ["A", "B\n"], ["A", "\rB"], ["A", "B\u2028C"], ["A", "B\u2029C"], ["A", "\tB"],
+      ["A", "\0B"], ["A", "\x1b[31mB"], ["A", "B\x7f"], ["A", "B\x85"], ["A", "\u202eB"],
+      ["A", " /resolve "], ["A", "Use [image 12] instead"],
+    ]) {
+      assert.throws(() => f.store.createRequest({ ...ask, choices }), invalid, JSON.stringify(choices));
+    }
+    assert.throws(() => f.store.createRequest({ ...ask, body: "", choices: ["A", "B"] }), invalid);
+    assert.equal(f.store.currentRevision(), 0);
+    assert.deepEqual(f.store.snapshot().requests, []);
+    const { id } = f.store.createRequest(ask);
+    const before = f.store.snapshot();
+    const follow = { id, origin: owner, body: "Again?" };
+    assert.throws(() => f.store.appendAgent({ ...follow, recommend: 1 }), invalid);
+    assert.throws(() => f.store.appendAgent({ ...follow, choices: ["Yes", "Yes"] }), invalid);
+    for (const recommend of [0, -1, 3, 1.5, "1", NaN]) {
+      assert.throws(() => f.store.appendAgent({ ...follow, choices: ["A", "B"], recommend }), invalid);
+    }
+    assert.deepEqual(f.store.snapshot(), before);
   } finally {
     f.close();
   }
@@ -209,14 +290,45 @@ test("notification claims are atomic and exclude the open request", () => {
   }
 });
 
-test("draft saves do not publish a logical change", () => {
+test("draft saves publish only presence changes, leaving the request and notifications alone", () => {
   const f = fixture();
   try {
-    const created = f.store.createRequest({ origin: owner, title: "Question", body: "Need input", now: 1 });
-    const before = f.store.currentRevision();
-    f.store.setDraft({ id: created.id, body: "typing", now: 2 });
-    assert.equal(f.store.currentRevision(), before);
-    assert.equal(f.store.thread(created.id).draft.body, "typing");
+    const { store } = f;
+    const created = store.createRequest({ origin: owner, title: "Question", body: "Need input", now: 1 });
+    const { id, revision } = created;
+    store.claimNotifications();
+    const check = (body, expected, now) => {
+      store.setDraft({ id, body, now });
+      assert.equal(store.currentRevision(), expected);
+      assert.equal(Number(readFileSync(store.revisionPath, "utf8")), expected);
+      assert.equal(store.thread(id).draft.body, body);
+      assert.deepEqual(store.request(id), created);
+      assert.deepEqual(store.claimNotifications(), []);
+    };
+    check("", revision, 2);
+    check("typing", revision + 1, 3);
+    check("edited", revision + 1, 4);
+    assert.throws(() => store.setDraft({ id, body: "", expectedRevision: 0 }), ConflictError);
+    assert.equal(store.currentRevision(), revision + 1);
+    check("", revision + 2, 5);
+    check("", revision + 2, 6);
+    check("new draft", revision + 3, 7);
+    assert.equal(store.markRead({ id, expectedRevision: revision }).status, "waiting-human");
+  } finally {
+    f.close();
+  }
+});
+
+test("a draft presence change does not invalidate an in-flight delivery", () => {
+  const f = fixture();
+  try {
+    const { store } = f;
+    const { id } = store.createRequest({ origin: owner, title: "Question", body: "Need input" });
+    const pending = store.beginHumanDelivery({ id, kind: "message", body: "Answer" });
+    store.setDraft({ id, body: "Next answer" });
+    const finished = store.finishHumanDelivery({ messageId: pending.message.id, status: "submitted" });
+    assert.equal(finished.request.status, "waiting-agent");
+    assert.equal(store.getDraft(id).body, "Next answer");
   } finally {
     f.close();
   }

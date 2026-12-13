@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { PassThrough } from "node:stream";
 import test from "node:test";
 import { InboxStore } from "../mods/super-agent/lib/store.mjs";
+import { deliverHuman, deliverInWorker } from "../mods/super-agent/lib/delivery.mjs";
 import { saveClipboardImage } from "../mods/super-agent/lib/clipboard.mjs";
 import { attachments, formatMessage, renderMarkdown, runThread } from "../mods/super-agent/lib/thread.mjs";
 
@@ -34,7 +35,7 @@ function fakeTerminal() {
   };
 }
 
-function fixture({ failSend = false, saveImage, platform = "darwin", withDb = true } = {}) {
+function fixture({ failSend = false, saveImage, platform = "darwin", withDb = true, deliver = deliverHuman } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "super-agent-thread-"));
   const store = new InboxStore(join(dir, "inbox.sqlite"));
   const request = store.createRequest({ origin: owner, title: "Deploy?", body: "Staging or production?", now: 1 });
@@ -42,6 +43,7 @@ function fixture({ failSend = false, saveImage, platform = "darwin", withDb = tr
   const core = {
     validateOriginBinding() {},
     send(_origin, text) {
+      if (failSend instanceof Error) throw failSend;
       if (failSend) throw Object.assign(new Error("The originating agent changed; delivery was refused."), { code: "origin_changed" });
       sent.push(text);
     },
@@ -56,10 +58,11 @@ function fixture({ failSend = false, saveImage, platform = "darwin", withDb = tr
   // Aborted on close, so a failed assertion cannot leave the thread's timers running
   // (which would keep the test process alive forever).
   const abort = new AbortController();
-  const done = runThread({ store, core, id: request.id, dbPath: withDb ? dbPath : null, terminal: input, output, saveImage, platform, hide: () => { hides += 1; }, pollMs: 20, signal: abort.signal });
+  const done = runThread({ store, core, deliver, id: request.id, dbPath: withDb ? dbPath : null, terminal: input, output, saveImage, platform, hide: () => { hides += 1; }, pollMs: 20, signal: abort.signal });
   return {
-    store, request, sent, input, output, done, dir, dbPath,
+    store, core, request, sent, input, output, done, dir, dbPath, abort,
     get screen() { return screen; },
+    get sending() { return screen.split("\x1b[?2026h").at(-1).includes("Sending…"); },
     get hides() { return hides; },
     close() {
       abort.abort();
@@ -67,6 +70,31 @@ function fixture({ failSend = false, saveImage, platform = "darwin", withDb = tr
       rmSync(dir, { recursive: true, force: true });
     },
   };
+}
+
+// Run the real worker, including both hc checks. The fake send waits for an
+// explicit release so the test can exercise the terminal during the hold.
+function heldThread({ refuse = false } = {}) {
+  const f = fixture({ deliver: deliverInWorker });
+  f.core.executable = join(f.dir, "hc.mjs");
+  const log = join(f.dir, "sends");
+  const hold = join(f.dir, "hold");
+  writeFileSync(hold, "");
+  writeFileSync(f.core.executable, `#!${process.execPath}
+import { appendFileSync, existsSync } from "node:fs";
+import { setTimeout } from "node:timers/promises";
+if (process.argv[2] === "get") {
+  console.log(JSON.stringify({ state: "live", status: { app: "pi", state: "working" }, foreground: { pid: 101 } }));
+} else {
+  appendFileSync(${JSON.stringify(log)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+  const deadline = Date.now() + 5000;
+  while (existsSync(${JSON.stringify(hold)}) && Date.now() < deadline) await setTimeout(10);
+  if (${refuse}) { console.error("Origin is blocked."); process.exitCode = 9; }
+}
+`, { mode: 0o755 });
+  f.release = () => rmSync(hold, { force: true });
+  f.sends = () => existsSync(log) ? readFileSync(log, "utf8").split("\n").filter(Boolean).map((line) => JSON.parse(line)) : [];
+  return f;
 }
 
 test("message formatting keeps paragraphs and drops per-message headers", () => {
@@ -176,6 +204,127 @@ test("a failed delivery restores the text and reports why", async () => {
   }
 });
 
+test("a held send stays read-only across draft saves, resize and Esc without sending twice", async () => {
+  const f = heldThread();
+  try {
+    const { id } = f.request;
+    f.input.keys("Staging", "\r", "\r");
+    const draft = f.store.getDraft(id);
+    await until(() => f.sends().length, "hc send to start");
+    f.input.keys("\x03", "no", "\x16", "\r", "\x1b");
+    assert.equal(f.hides, 1);
+    f.output.columns = 50;
+    f.input.onResize();
+    assert.match(stripAnsi(f.screen.slice(f.screen.lastIndexOf("\x1b[2J"))), /Sending… .*Read-only .*Esc hides/);
+    await tick(350); // past the draft debounce
+    assert.deepEqual(f.store.getDraft(id), draft);
+    assert.equal(f.store.thread(id).messages.at(-1).delivery_status, "pending");
+    f.release();
+    await until(() => f.store.request(id).status === "waiting-agent", "delivery");
+    await until(() => !f.sending, "editor to unlock");
+    assert.equal(f.hides, 1);
+    assert.equal(f.store.getDraft(id).body, "");
+    assert.deepEqual(f.sends().map((args) => args.slice(0, 4)), [["send", "--if", "working", "t1"]]);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("a follow-up remains visible after a held reply is submitted", async () => {
+  const f = heldThread();
+  try {
+    const { id } = f.request;
+    f.input.keys("Staging", "\r");
+    await until(() => f.sends().length, "hc send to start");
+    f.store.appendAgent({ id, origin: owner, body: "Which region?" });
+    await until(() => f.screen.includes("Which region?"), "follow-up during the hold");
+    f.release();
+    await until(() => f.store.thread(id).messages[1].delivery_status === "submitted", "delivery");
+    await until(() => !f.sending, "editor to unlock");
+    assert.equal(f.hides, 0);
+    assert.equal(f.store.request(id).status, "unread");
+    assert.equal(f.store.getDraft(id).body, "");
+    assert.match(stripAnsi(f.screen.slice(f.screen.lastIndexOf("\x1b[2J"))), /Staging\s+Which region\?/);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("a stale view cannot send and a newer draft survives the refusal", async () => {
+  const f = heldThread();
+  try {
+    const { id } = f.request;
+    // The watcher hasn't displayed the follow-up yet when Enter arrives.
+    f.store.appendAgent({ id, origin: owner, body: "Which region?" });
+    f.input.keys("Staging", "\r");
+    const newer = f.store.setDraft({ id, body: "Ireland" });
+    await until(() => f.screen.includes("request changed"), "the stale view refusal");
+    assert.deepEqual(f.sends(), []);
+    assert.equal(f.hides, 0);
+    assert.match(f.screen, /Ireland/);
+    assert.deepEqual(f.store.getDraft(id), newer);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("exit during a hold waits for finalization and keeps the draft on refusal", async () => {
+  const f = heldThread({ refuse: true });
+  try {
+    const { id } = f.request;
+    f.input.keys("Staging", "\r");
+    await until(() => f.sends().length, "hc send to start");
+    f.abort.abort();
+    assert.equal(f.store.getDraft(id).body, "Staging");
+    f.release();
+    await finished(f);
+    assert.equal(f.store.thread(id).messages.at(-1).delivery_status, "failed");
+    assert.equal(f.store.getDraft(id).body, "Staging");
+    assert.equal(f.hides, 0);
+  } finally {
+    f.close();
+  }
+});
+
+test("a lost finalization warns before retry and blocks a second choice send", async () => {
+  const f = fixture();
+  try {
+    await offer(f);
+    f.store.finishHumanDelivery = () => { throw new Error("database is locked"); };
+    f.input.keys(down, enter);
+    await until(() => f.screen.includes("Delivery not confirmed"), "interruption warning");
+    const draft = f.store.getDraft(f.request.id);
+    assert.equal(draft.body, "Production");
+    assert.equal(f.store.thread(f.request.id).messages.at(-1).delivery_status, "pending");
+    f.input.keys(enter);
+    assert.match(f.screen, /Check the agent before retrying/);
+    assert.deepEqual(f.store.getDraft(f.request.id), draft);
+    assert.equal(f.sent.length, 1);
+    f.store.reconcilePending({ olderThanMs: 0 });
+    await until(() => f.screen.includes("may still arrive"), "reconciliation warning");
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("unknown delivery warns against retry and restores the draft", async () => {
+  const f = fixture({ failSend: Object.assign(new Error("Core timeout"), { code: "timeout" }) });
+  try {
+    f.input.keys("Production", "\r");
+    await until(() => f.screen.includes("may still arrive"), "the timeout warning");
+    assert.equal(f.store.thread(f.request.id).messages.at(-1).delivery_status, "unknown");
+    f.input.keys("!", "\x1b");
+    assert.equal(f.store.getDraft(f.request.id).body, "Production!");
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
 test("a width change clears the screen and reprints the conversation", async () => {
   const f = fixture();
   try {
@@ -246,6 +395,115 @@ test("a second Ctrl+V while one is saving is ignored, so numbers never repeat", 
     f.input.keys("\r");
     await until(() => f.sent.length > 0, "the reply to be sent");
     assert.match(f.sent[0], /\[image 1: .*1\.png\]\[image 2: .*2\.png\]$/);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+const up = "\x1b[A";
+const down = "\x1b[B";
+const enter = "\r";
+const esc = "\x1b";
+
+async function offer(f) {
+  f.store.appendAgent({ id: f.request.id, origin: owner, body: "Which target?", choices: ["Staging", "Production"], recommend: 2 });
+  await until(() => f.screen.includes("Custom reply"), "choice picker");
+}
+
+test("arrows only highlight, then one Enter sends the exact option once", async () => {
+  const f = fixture();
+  try {
+    await offer(f);
+    assert.match(stripAnsi(f.screen), /› Staging\s+Production  \(recommended\)/);
+    f.input.keys(down, "\x1b[13;1:2u", esc); // Kitty key repeat, not a fresh keypress
+    assert.match(stripAnsi(f.screen), /› Production  \(recommended\)/);
+    assert.equal(f.store.getDraft(f.request.id).body, "");
+    assert.deepEqual(f.sent, []);
+    f.input.keys(enter, enter);
+    await until(() => f.hides === 2, "automatic hide after submission");
+    assert.equal(f.sent.length, 1);
+    assert.match(f.sent[0], /\nProduction$/);
+    assert.equal(f.store.getDraft(f.request.id).body, "");
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("failed one-key choice delivery keeps its text as an editable draft", async () => {
+  const f = fixture({ failSend: true });
+  try {
+    await offer(f);
+    f.input.keys(enter);
+    await until(() => f.screen.includes("delivery was refused"), "choice refusal");
+    f.input.keys(" please", esc);
+    assert.equal(f.store.getDraft(f.request.id).body, "Staging please");
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("typing and pasting focus the normal reply box below the gold divider", async () => {
+  const f = fixture();
+  const id = f.request.id;
+  try {
+    await offer(f);
+    f.input.keys(down, "N", "either", up, esc);
+    assert.match(f.screen, /\x1b\[33m──/);
+    assert.match(stripAnsi(f.screen), /› Custom reply ─+\r\nNeither *\r\n─+/);
+    assert.doesNotMatch(stripAnsi(f.screen), /› Neither/);
+    assert.equal(f.store.getDraft(id).body, "Neither");
+    f.input.keys("\x03", "\x1b[200~Custom paste\x1b[201~", esc);
+    assert.equal(f.store.getDraft(id).body, "Custom paste");
+    f.store.appendAgent({ id, origin: owner, body: "Revised targets", choices: ["Sandbox", "Preview"] });
+    await until(() => f.screen.includes("Revised targets"), "new choices");
+    f.input.keys("\x1b[13;2u", "second line", enter);
+    await until(() => f.sent.length === 1, "custom reply");
+    assert.match(f.sent[0], /\nCustom paste\nsecond line$/);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("the custom row wraps both ways and Enter does nothing while it is empty", async () => {
+  const f = fixture();
+  try {
+    await offer(f);
+    f.input.keys(up, down, down, down);
+    assert.match(stripAnsi(f.screen), /› Custom reply/);
+    f.input.keys(enter, "Next week", enter);
+    await until(() => f.sent.length === 1, "custom reply");
+    assert.match(f.sent[0], /\nNext week$/);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("Enter never sends an unseen follow-up or reuses choices after plain text", async () => {
+  const f = fixture();
+  const id = f.request.id;
+  try {
+    await offer(f);
+    f.input.keys(down);
+    f.store.appendAgent({ id, origin: owner, body: "Time?", choices: ["Today", "Tomorrow"] });
+    f.input.keys(enter, esc);
+    assert.equal(f.store.getDraft(id).body, "");
+    assert.equal(f.sent.length, 0);
+    assert.match(stripAnsi(f.screen), /› Today/);
+    f.store.appendAgent({ id, origin: owner, body: "Write another time." });
+    await until(() => f.screen.includes("Write another time."), "plain follow-up");
+    f.output.columns = 40;
+    f.input.onResize();
+    const transcript = stripAnsi(f.screen.slice(f.screen.lastIndexOf("\x1b[2J")));
+    assert.equal(transcript.match(/Tomorrow/g)?.length, 1);
+    assert.doesNotMatch(transcript, /Custom reply/);
+    f.input.keys(down, enter, "Next week", esc);
+    assert.equal(f.store.getDraft(id).body, "Next week");
+    assert.equal(f.sent.length, 0);
     await end(f);
   } finally {
     f.close();
