@@ -11,7 +11,7 @@ LICENSE from its release tag (the npm package carries none). All are MIT license
 licence also carries the BSD terms of John Gruber's original Markdown); each package keeps
 its licence.
 
-- @earendil-works/pi-tui, Copyright (c) 2025 Mario Zechner
+- @earendil-works/pi-tui, Copyright (c) 2026 Earendil Inc.
   https://github.com/earendil-works/pi
 - marked, Copyright (c) MarkedJS and Christopher Jeffrey
   https://github.com/markedjs/marked
