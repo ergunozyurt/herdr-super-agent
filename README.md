@@ -28,36 +28,23 @@ With the Agents panel shown, choose **Super Agent → Give feedback on GitHub…
 
 ## See it in action
 
-One main agent (the lead) coordinates three child agents. Their reports go to the lead. Only questions the lead explicitly sends you appear in your inbox.
+### Two questions, two drafts
 
-<details>
-<summary>Follow a real session in six screenshots</summary>
+Start a reply, press Esc and open the next request. Each draft stays with its question.
 
-**1. One lead, three repos.** Each project gets its own agent. The lead coordinates them.
+![“Invite only?” and “Keep Google login?” are both marked Draft under Web · Sign-in](docs/images/sign-in-drafts.png)
 
-![The lead agent with Super Agent enabled and one child agent per repository](docs/images/01-lead.png)
+### Choose an answer or type your own
 
-**2. The noise stays with the lead.** Child reports land in its terminal. You get one toast: a decision.
+When the agent offers choices, use ↑/↓ and press Enter to send. Start typing to write a custom reply instead.
 
-![Child reports in the lead's terminal, a new request under the lead and its toast](docs/images/02-toast.png)
+![“Only people with an invite” is highlighted above two other choices and the Custom reply editor](docs/images/sign-in-choice.png)
 
-**3. Answer in its own thread.** Options laid out, your reply typed in peace. The next request waits behind it.
+### One answer sent, one draft saved
 
-![A request thread with options and a drafted reply, while another request waits in the sidebar](docs/images/03-thread.png)
+The agent gets your answer. Your unfinished reply about Google login is right where you left it.
 
-**4. The reply lands with its ID.** The lead picks it up mid-work and passes it on.
-
-![The reply delivered into the lead's conversation with its request ID](docs/images/04-delivered.png)
-
-**5. Routine questions never reach you.** The lead answers what it can. Three repos, three decisions, one inbox.
-
-![The lead answering a child's routine question itself while three requests wait](docs/images/05-routine.png)
-
-**6. Resolved means gone.** Answered requests disappear. The next decision is already waiting.
-
-![The lead's summary with only one open request left in the sidebar](docs/images/06-resolved.png)
-
-</details>
+![The agent confirms that sign-up requires an invite. “Keep Google login?” still has a Draft label.](docs/images/sign-in-delivered.png)
 
 ## What it does
 
