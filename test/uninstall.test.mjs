@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
-import { existsSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import test from "node:test";
 import { DatabaseSync } from "node:sqlite";
+import { PassThrough } from "node:stream";
+import { InboxStore } from "../mods/super-agent/lib/store.mjs";
 import { digest } from "../mods/super-agent/lib/installation.mjs";
-import { applyUninstall, inspectInstallation } from "../mods/super-agent/lib/uninstall.mjs";
+import { applyUninstall, inspectInstallation, uninstall } from "../mods/super-agent/lib/uninstall.mjs";
 import { fixture } from "./installation.test.mjs";
 
 function installed(t, name) {
@@ -132,6 +134,7 @@ test("default switches only from the owned layout, preserves edits, extras and d
   const backup = `${f.clone}.old-42`;
   for (const path of [extra, backup, f.skills[1]]) writeFileSync(path, "mine");
   const source = digest(readFileSync(f.main));
+  const image = addDraft(f);
   const history = digest(readFileSync(f.db));
   const result = f.run([], "UNINSTALL\n");
   assert.equal(result.status, 0, result.stdout);
@@ -144,6 +147,7 @@ test("default switches only from the owned layout, preserves edits, extras and d
   assert.match(unchanged(f, ["--dry-run"]), /Missing/);
   rmSync(f.skills[1]);
   assert.equal(f.setup().status, 0);
+  assert.ok(existsSync(image));
   assert.equal(digest(readFileSync(f.db)), history);
 });
 
@@ -168,4 +172,82 @@ test("ordinary uninstall tolerates idle WAL sidecars disappearing on switch", t 
   assert.ok(!existsSync(f.db + "-shm"));
   assert.ok(existsSync(f.db));
   assert.ok(!existsSync(f.cli));
+});
+
+function addDraft(f) {
+  const store = new InboxStore(f.db);
+  const { id } = store.createRequest({ origin: { terminal: "t1", pid: 55, app: "demo" }, title: "Q", body: "?" });
+  store.setDraft({ id, body: "draft [image 1]" });
+  store.close();
+  const dir = join(f.data, "attachments", id);
+  mkdirSync(dir, { recursive: true });
+  const image = join(dir, "1.png");
+  writeFileSync(image, Buffer.from("89504e470d0a1a0a", "hex"));
+  return image;
+}
+
+async function typedPurge(f, answer = "PURGE") {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  input.isTTY = output.isTTY = true;
+  let text = "";
+  output.on("data", bytes => {
+    text += bytes;
+    if (bytes.includes("Type UNINSTALL")) setImmediate(() => input.write("UNINSTALL\n"));
+    if (bytes.includes("Type PURGE")) setImmediate(() => input.write(answer + "\n"));
+  });
+  await uninstall({ p: f, herdrApp: fakeApp(f), input, output, purge: true });
+  return text;
+}
+
+test("purge previews exact data and accepts only a separate typed TTY confirmation", async t => {
+  const f = installed(t);
+  const image = addDraft(f);
+  const sentinel = join(f.data, "mine");
+  writeFileSync(sentinel, "unrelated");
+  const plan = JSON.parse(unchanged(f, ["--dry-run", "--purge"], "", {}, 0));
+  assert.deepEqual(plan.purge.map(item => item.path).sort(), [f.db, f.db + ".revision", image].sort());
+  assert.match(unchanged(f, ["--purge"], "UNINSTALL\nPURGE\n"), /TTY/);
+  const before = tree(f);
+  assert.match(await typedPurge(f, "no"), /Cancelled/);
+  assert.deepEqual(tree(f), before);
+  assert.match(await typedPurge(f), /purged/);
+  for (const { path } of [...plan.purge, ...plan.remove]) assert.ok(!existsSync(path), path);
+  assert.equal(readFileSync(sentinel, "utf8"), "unrelated");
+  assert.equal(digest(readFileSync(f.main)), before[f.main]);
+  assert.ok(!existsSync(f.db + "-wal") && !existsSync(f.db + "-shm"));
+});
+
+test("purge rejects uncertain ownership, unknown images, links and foreign revision data", t => {
+  const f = installed(t);
+  const image = addDraft(f);
+  const unknown = image.replace("1.png", "2.png");
+  writeFileSync(unknown, readFileSync(image));
+  assert.match(unchanged(f, ["--purge"]), /Unverified attachment/);
+  rmSync(unknown);
+  symlinkSync(image, unknown);
+  assert.match(unchanged(f, ["--purge"]), /Unsafe/);
+  rmSync(unknown);
+  const revision = f.db + ".revision";
+  const previous = readFileSync(revision);
+  writeFileSync(revision, "mine");
+  assert.match(unchanged(f, ["--purge"]), /Unverified revision/);
+  writeFileSync(revision, previous);
+  renameSync(f.db, join(f.dir, "original"));
+  writeFileSync(f.db, readFileSync(join(f.dir, "original")));
+  assert.match(unchanged(f, ["--purge"]), /Unverified database/);
+});
+
+test("exclusive purge refuses a busy writer and lists SQLite sidecars", async t => {
+  const f = installed(t);
+  writeFileSync(f.active, "main");
+  const db = new DatabaseSync(f.db);
+  try {
+    db.exec("BEGIN IMMEDIATE");
+    const plan = JSON.parse(unchanged(f, ["--dry-run", "--purge"], "", {}, 0));
+    assert.deepEqual(plan.purge.map(entry => entry.path).sort(), [f.db, f.db + "-shm", f.db + "-wal"].sort());
+    const before = tree(f);
+    await assert.rejects(typedPurge(f), /locked|busy/);
+    assert.deepEqual(tree(f), before);
+  } finally { db.close(); }
 });

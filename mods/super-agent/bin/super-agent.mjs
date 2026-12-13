@@ -138,11 +138,11 @@ async function main() {
     print({
       usage: [
         "herdr-super-agent register",
-        "herdr-super-agent uninstall [--dry-run] [--purge]",
         `herdr-super-agent ask --title <title> --body <message> [--choices '["First","Second"]' [--recommend 2]]`,
         `herdr-super-agent append <request> --body <message> [--choices '["First","Second"]' [--recommend 2]]`,
         "herdr-super-agent resolve <request>",
         "herdr-super-agent follow-herdr [--layout <name>] [--refresh-layout] [--dry-run]",
+        "herdr-super-agent uninstall [--dry-run] [--purge]",
       ],
     });
     return;
