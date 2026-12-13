@@ -6,7 +6,16 @@ When reporting a bug or opening a pull request, include your operating system an
 
 - Add tests in `test/`, outside the mod folder.
 - Update [RECIPE.md](RECIPE.md) if the change affects how people use Super Agent.
-- Run the fast tests and syntax checks from the repository root:
+
+If you changed the mod, check `git status --short --untracked-files=all` first. Stage only the files you intend to ship, including new files. The inventory uses Git’s list of tracked files but hashes their contents on disk. If every change under `mods/super-agent/` belongs in the release, run:
+
+```bash
+git add -- mods/super-agent/
+npm run inventory
+git add mods/super-agent/lib/inventory.json
+```
+
+From the repository root, run the fast tests, syntax checks and inventory check:
 
 ```bash
 npm run check
@@ -31,17 +40,17 @@ Super Agent ships a copy of pi-tui. If Dependabot has not already opened a pull 
 
 ```bash
 npm run vendor
-npm run check
 npm run vendor:check
 ```
 
-Test the updated editor in Herdr. CI runs `npm run vendor:check` and fails if the vendored files do not match the pinned version.
+Review the vendor changes, then [stage them, rebuild the inventory and run the checks](#before-opening-a-pull-request). Test the updated editor in Herdr. CI runs `npm run vendor:check` and fails if the vendored files do not match the pinned version.
 
 ## Repository layout
 
 - `mods/super-agent/` — the complete catalog mod and setup helper
 - `mods/super-agent/vendor/` — vendored pi-tui and its dependencies, with `MANIFEST.json`
 - `scripts/vendor.mjs` — refreshes or checks `vendor/`
+- `scripts/inventory.mjs` — records the files shipped with the mod in `mods/super-agent/lib/inventory.json`
 - `test/` — fast protocol/thread/store tests and isolated Herdr terminal tests
 - `RECIPE.md` — the Herdr Mods catalog build brief
 - `preview.png` — the catalog preview image
