@@ -28,7 +28,7 @@
     "lib/core.mjs": "ea297be798f36218acba710be8e5f12506414b5a63e1b51292c25157b7868168",
     "lib/delivery-worker.mjs": "864b70e6694aee5c3c0f5a374b92299aa6dbfdbad62d6e8e4fa4c95196832109",
     "lib/delivery.mjs": "b918787f94c2ca52c59202906cf3d638a1f378c26648a33cdcd530b928723459",
-    "lib/follow.mjs": "bc5cdaef734b3ec586d7832fec267bae7381a3458f7c5f6d9b3dc5bd825989bf",
+    "lib/follow.mjs": "f18e6f78f1ee65d87cac9dc141e9c0663059b83d3477238448ade5bd75b8d297",
     "lib/identity.mjs": "9b9e25e8834885cbd2ff8812bb47bfe037a1616c61d0359711f1407c41e02ef7",
     "lib/installation.mjs": "5e1be275faa827eaaa3573ef0da7954ffb3811207890b32a1f49d56d3439b0b6",
     "lib/store.mjs": "9af2d374bd0919d24db155aac45d8e7305fc8bc4e37b41f712a7d79aa7772136",

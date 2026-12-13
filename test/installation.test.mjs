@@ -152,5 +152,10 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     assert.deepEqual(reused.layouts, []);
     assert.equal(reused.database, null);
     assert.equal(reused.files[f.link], undefined);
+    // A v0.5.0 layout that already matches the source is current even when
+    // the installer cannot establish that it is safe to remove.
+    writeFileSync(f.main, JSON.stringify({ ...f.source, padding: 12 }));
+    assert.equal(JSON.parse(f.run([f.cli, "follow-herdr", "--dry-run"]).stdout).layouts[0].state, "current");
+    assert.deepEqual(readReceipt(f).layouts, []);
   });
 }

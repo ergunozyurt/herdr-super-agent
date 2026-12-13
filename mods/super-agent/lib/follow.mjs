@@ -163,11 +163,14 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
   const source = readJson(sourceFile);
   if (nodes(source, isOwnBlock(modName)).length || nodes(source, isShippedAgents).length !== 1) return { ...result, state: "no-source", reason: "unusable" };
 
-  if (receipt && !refresh && (!matches(before, receipt.files[file]) ||
-      !receipt.layouts.some(pair => pair.name === layoutName && pair.source === sourceName))) {
+  const mine = canonical(current, modName);
+  const owned = receipt?.layouts.some(pair => pair.name === layoutName && pair.source === sourceName);
+  if (receipt && !refresh && (!owned || !matches(before, receipt.files[file]))) {
+    // A reused layout can be current without being ours to rewrite or
+    // remove. Do not touch its remembered base or grant ownership here.
+    if (!owned && mine === canonical(source, modName)) return { ...result, state: "current" };
     return { ...result, state: "edited", known: false };
   }
-  const mine = canonical(current, modName);
   const base = existsSync(basePath) ? readJson(basePath) : null;
   if (mine === canonical(source, modName)) {
     // Matching its source is the best evidence of no edits: remember this source as its base.
