@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { upstream, agentsDrift, compareVersions, namesLayout, followHerdr, followLayout, followWarnings, inspectLayout, patchLayout, saveBase } from "../mods/super-agent/lib/follow.mjs";
+import { upstream, agentsDrift, compareVersions, namesLayout, followHerdr, followLayout, followWarnings, inspectLayout, installPalette, patchLayout, saveBase } from "../mods/super-agent/lib/follow.mjs";
 
 const MOD = "super-agent";
 const NODE = "/usr/bin/node";
@@ -39,6 +39,18 @@ function home() {
 
 const put = (dir, name, layout) => writeFileSync(join(dir, "layouts", `${name}.json`), JSON.stringify(layout));
 const get = (dir, name) => JSON.parse(readFileSync(join(dir, "layouts", `${name}.json`), "utf8"));
+
+test("a renamed catalog install targets its own Next request command on every setup", () => {
+  const dir = home();
+  const file = join(dir, "mod.json");
+  const manifest = JSON.parse(readFileSync("mods/super-agent/mod.json", "utf8"));
+  manifest.palette.push({ command: "app.help" });
+  writeFileSync(file, JSON.stringify(manifest));
+  installPalette(dir, "super-agent-2");
+  installPalette(dir, "super-agent-2");
+  const installed = JSON.parse(readFileSync(file, "utf8"));
+  assert.deepEqual(installed.palette.map(item => item.command), ["super-agent-2.next-request", "app.help"]);
+});
 
 // A Super Agent clone of `source` as setup leaves it, with its base remembered.
 function install(dir, source, { base = true } = {}) {

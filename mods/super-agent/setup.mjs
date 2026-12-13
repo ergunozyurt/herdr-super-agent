@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
-import { followHerdr, followWarnings, inspectLayout, patchLayout, saveBase } from "./lib/follow.mjs";
+import { followHerdr, followWarnings, inspectLayout, installPalette, patchLayout, saveBase } from "./lib/follow.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const modName = basename(here);
@@ -131,6 +131,7 @@ async function main() {
     }
 
     const result = followed ?? followHerdr({ appHome, modName, herdrApp: (args) => command("herdr-app", args, { json: false }), layouts: [], dryRun: true });
+    installPalette(here, modName);
     process.stdout.write(`${JSON.stringify({
       layout: targetLayout,
       mod: modName,
