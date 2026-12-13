@@ -1,18 +1,20 @@
 #!/usr/bin/env -S node --no-warnings=ExperimentalWarning
 
-import { mkdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { update, withSetupLock } from "./lib/update.mjs";
 import { followHerdr, followWarnings, inspectLayout, installPalette, patchLayout } from "./lib/follow.mjs";
 import { atomic, digest, identity, installation, launcher, matches, newReceipt, proof, readReceipt, releaseFiles, saveReceipt, stat } from "./lib/installation.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const p = installation({ appHome: process.env.HERDR_APP_HOME ?? join(homedir(), ".config/herdr-app"), modName: basename(here) });
 const { appHome, modName, cli, link } = p;
-const skills = process.argv.includes("--install-skill") ? p.skills : [];
-const refresh = process.argv.includes("--refresh-layout");
+const args = process.argv.slice(2);
+const skills = args.includes("--install-skill") ? p.skills : [];
+const refresh = args.includes("--refresh-layout");
 const undo = [];
 
 function command(program, args) {
@@ -47,11 +49,35 @@ function create(path, bytes, mode = 0o644) {
   return rollbackFile(path);
 }
 
+// Also called from the installed copy after staging an update. This path
+// cannot create a clone, follow a layout, or opt into any new skills.
+export function verifySetup(target, inbox) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
+  const after = status();
+  const errors = (after.errors ?? []).filter(error => JSON.stringify(error).includes(target) || JSON.stringify(error).includes(modName));
+  if (after.layout !== target || errors.length) throw new Error(`Check the shown layout ${target}: ${JSON.stringify(errors)}`);
+  // An update already holds the inbox writer lock. Exercise the installed
+  // CLI without migrating or reconciling, and probe the schema read-only.
+  if (inbox) inbox.prepare("SELECT id, revision FROM requests LIMIT 1").get();
+  JSON.parse(command(process.execPath, ["--no-warnings=ExperimentalWarning", cli, inbox ? "help" : "snapshot"]));
+}
+
 function main() {
   const [major, minor] = process.versions.node.split(".").map(Number);
   if (major < 22 || (major === 22 && minor < 19)) throw new Error(`Node >=22.19 is required; found ${process.versions.node}.`);
+  if (args[0] === "--update" && args.length === 2 && !args[1].startsWith("-")) {
+    const target = installation({ appHome, modName: args[1] });
+    return withSetupLock(appHome, operation => update(target, here, status, operation));
+  }
+  if (args.some(arg => !["--install-skill", "--refresh-layout"].includes(arg))) {
+    throw new Error("Usage: setup.mjs [--install-skill] [--refresh-layout] or setup.mjs --update <installed-folder-name>");
+  }
   if (here !== p.mod || !identity(cli)) throw new Error(`Run setup in the installed folder ${p.mod}.`);
   if (process.env.SUPER_AGENT_DB && process.env.SUPER_AGENT_DB !== p.db) throw new Error("Unset SUPER_AGENT_DB before setup.");
+  return withSetupLock(appHome, setup, undo);
+}
+
+function setup() {
   const old = readReceipt(p);
   const fresh = !identity(p.db);
   for (const suffix of ["-wal", "-shm", "-journal", ".revision"]) {
@@ -101,11 +127,7 @@ function main() {
     followed = followHerdr({ ...follow, layouts: [source] });
   }
 
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 1000);
-  const after = status();
-  const errors = (after.errors ?? []).filter(error => JSON.stringify(error).includes(target) || JSON.stringify(error).includes(modName));
-  if (after.layout !== target || errors.length) throw new Error(`Check the shown layout ${target}: ${JSON.stringify(errors)}`);
-  JSON.parse(command(process.execPath, ["--no-warnings=ExperimentalWarning", cli, "snapshot"]));
+  verifySetup(target);
   const receipt = readReceipt(p) ?? newReceipt(p);
   if (fresh) receipt.database = identity(p.db);
   if (target !== source) receipt.layouts.push({ name: target, source });
@@ -152,10 +174,9 @@ function main() {
   for (const warning of followWarnings(result)) console.error(`Super Agent: ${warning}`);
 }
 
-try { main(); } catch (error) {
-  for (const restore of undo.reverse()) {
-    try { restore(); } catch (failure) { console.error(`Rollback incomplete: ${failure.message}`); }
+if (realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  try { await main(); } catch (error) {
+    console.error(`Super Agent setup stopped: ${error.message}`);
+    process.exitCode = 1;
   }
-  console.error(`Super Agent setup stopped: ${error.message}`);
-  process.exitCode = 1;
 }
