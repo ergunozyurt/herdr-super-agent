@@ -193,6 +193,7 @@ export function runThread({
   // editor region impossible to erase in place and the padding in the wrong places.
   let shown = [];
   let pending = null;
+  let unconfirmed = false;
   let header = "";
   let lastWidth = 0;
   let request = null;
@@ -351,6 +352,9 @@ export function runThread({
     // the hold, insert the finalized reply before it in the transcript.
     const previous = shown;
     shown = thread.messages.filter((message) => message.delivery_status !== "pending");
+    // A worker may have stopped after hc submitted but before finalization.
+    // Keep the draft, but don't let another Enter reserve or rewrite it.
+    unconfirmed = shown.length !== thread.messages.length;
     if (previous.at(-1)?.id !== shown.at(-1)?.id) selected = 0;
     if (previous.length && previous.at(-1).id !== shown[previous.length - 1]?.id) reprint();
     else if (shown.length > previous.length) {
@@ -399,7 +403,7 @@ export function runThread({
         draftRevision: draft.revision,
       });
     } catch (error) {
-      // A changed request or origin can refuse the send before reservation.
+      // Either a refusal before reservation or an interrupted delivery.
       result = { error };
     }
     if (finished) return;
@@ -409,6 +413,9 @@ export function runThread({
     pending = null;
     const submitted = result.delivery === "submitted";
     status = submitted ? "" : red(result.error?.message ?? "Not delivered.");
+    if (!result.delivery && (!current || unconfirmed)) {
+      status = red("Delivery not confirmed. Check the agent before retrying.");
+    }
     // Finalization deletes only the sent revision. Keep a newer draft, even
     // when the send succeeded, and never hide a follow-up or a reopened dialog.
     savedDraft = current?.draft.body ?? (submitted ? "" : draft.body);
@@ -457,6 +464,11 @@ export function runThread({
         hide();
       }
       return;
+    }
+    if (unconfirmed && pi.matchesKey(data, "enter")) {
+      refresh();
+      if (unconfirmed) status = red("Delivery not confirmed. Check the agent before retrying.");
+      return render();
     }
     const offered = latestChoices();
     if (offered && pi.matchesKey(data, "enter") && pi.isKeyRepeat(data)) return;

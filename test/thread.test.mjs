@@ -289,6 +289,28 @@ test("exit during a hold waits for finalization and keeps the draft on refusal",
   }
 });
 
+test("a lost finalization warns before retry and blocks a second choice send", async () => {
+  const f = fixture();
+  try {
+    await offer(f);
+    f.store.finishHumanDelivery = () => { throw new Error("database is locked"); };
+    f.input.keys(down, enter);
+    await until(() => f.screen.includes("Delivery not confirmed"), "interruption warning");
+    const draft = f.store.getDraft(f.request.id);
+    assert.equal(draft.body, "Production");
+    assert.equal(f.store.thread(f.request.id).messages.at(-1).delivery_status, "pending");
+    f.input.keys(enter);
+    assert.match(f.screen, /Check the agent before retrying/);
+    assert.deepEqual(f.store.getDraft(f.request.id), draft);
+    assert.equal(f.sent.length, 1);
+    f.store.reconcilePending({ olderThanMs: 0 });
+    await until(() => f.screen.includes("may still arrive"), "reconciliation warning");
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
 test("unknown delivery warns against retry and restores the draft", async () => {
   const f = fixture({ failSend: Object.assign(new Error("Core timeout"), { code: "timeout" }) });
   try {

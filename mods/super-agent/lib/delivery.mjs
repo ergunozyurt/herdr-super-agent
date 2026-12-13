@@ -56,6 +56,12 @@ export function deliverHuman({ store, core, id, kind, body = "", expectedRevisio
     delivery = caught.code === "timeout" ? "unknown" : "failed";
     error = publicError(caught);
   }
-  const result = store.finishHumanDelivery({ messageId: pending.message.id, status: delivery });
-  return { request: result.request, message: result.message, delivery, error };
+  try {
+    const result = store.finishHumanDelivery({ messageId: pending.message.id, status: delivery });
+    return { request: result.request, message: result.message, delivery, error };
+  } catch (cause) {
+    // hc may have submitted the message even though SQLite couldn't record
+    // the outcome. Never repeat the send to recover from a storage error.
+    throw new Error(`Delivery not confirmed. Check the agent before retrying. ${cause.message}`, { cause });
+  }
 }
