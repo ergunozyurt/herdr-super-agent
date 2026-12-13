@@ -7,8 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Cycle through requests that need you with **Super Agent → Next request** while the Agents panel is shown. A **Draft** label marks unfinished replies.
+- Agents can offer choices and a recommendation. F1–F6 fill an empty reply for editing; Enter still sends it.
+
 ### Changed
 
+- Hide a thread with Esc even while Herdr Core waits to deliver a reply. The editor stays read-only until the send finishes.
 - Show how separate drafts work in the gallery preview, and put session enablement and a first request at the top of the installation guide.
 
 ## [0.4.0] - 2026-12-13

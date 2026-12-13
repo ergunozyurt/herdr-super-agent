@@ -55,8 +55,11 @@ One main agent (the lead) coordinates three child agents. Their reports go to th
 
 - Lets the person explicitly enable or disable Super Agent for one main agent session from that agent's context menu; other agents remain unchanged. Disabling tells the agent first, retires active requests, and rejects later Super Agent commands until re-enabled.
 - Nests requests beneath the main agent that opened them, coloured by state: new, waiting for you, waiting for the agent. Folding the agent’s helpers hides its child terminals but leaves requests visible.
+- Marks requests with saved text **Draft**. With the Agents panel shown, use **Super Agent → Next request** in the command palette to cycle through live requests that need you. Switching keeps each draft in its own thread.
 - Raises one toast and Herdr's "blocked" sound for each new request or follow-up, respecting Herdr's sound settings.
-- Opens each request's thread in its own terminal, shown in a dialog over the current tab: native scrollback, agent messages rendered as markdown, a multi-line [pi-tui](https://github.com/earendil-works/pi) editor with terminal-style keys and undo, image paste with Ctrl+V (macOS), and drafts saved as you type. Long lines wrap at words without inserting newlines, so copied paragraphs stay whole. Esc hides it; a successful reply hides the dialog automatically, while **keep** leaves it visible as a tab. The thread stays until the request is resolved.
+- Opens each request's thread in its own terminal, shown in a dialog over the current tab: native scrollback, agent messages rendered as markdown, a multi-line [pi-tui](https://github.com/earendil-works/pi) editor with terminal-style keys and undo, image paste with Ctrl+V (macOS), and drafts saved as you type. Long lines wrap at words without inserting newlines, so copied paragraphs stay whole. Esc hides it. A successful reply normally hides the dialog; **keep** leaves it visible as a tab. The thread stays until the request is resolved.
+- If the agent offers numbered choices, **F1–F6** fill an empty reply. Edit it or type your own; only **Enter** sends. A recommendation is never selected automatically.
+- While Herdr Core waits to deliver a reply, the editor is read-only. **Esc** hides the dialog without cancelling delivery. A failed send keeps your draft. If delivery times out, check the agent before sending again: the reply might still arrive.
 - Lets either side resolve. The agent is told when you resolve and can reopen the request by following up.
 - Hides requests and ends their thread terminals when the origin process disappears, while preserving messages and drafts; the same resumed enabled session restores them lazily on its next Super Agent command.
 - Delivers replies only to the origin agent's current verified process, never forcing input into a blocked agent or a bare shell.
@@ -145,10 +148,13 @@ After the person enables Super Agent for the session, run the registration comma
 
 ```bash
 herdr-super-agent register
-herdr-super-agent ask --title "Choose deployment target" --body "Staging or production?"
+herdr-super-agent ask --title "Deployment" --body "Where should I deploy?" \
+  --choices '["Staging","Production"]' --recommend 1
 herdr-super-agent append <request> --body "One more consideration…"
 herdr-super-agent resolve <request>
 ```
+
+Both `ask` and `append` accept optional `--choices` (2–6 distinct single-line replies of up to 100 characters each) and an optional 1-based `--recommend` index. Always include the question in `--body`. The person can send any text.
 
 Only enabled top-level agents can open requests. Session registration uses `PI_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, or Codex's root `CODEX_SESSION_ID`; Codex also requires `CODEX_THREAD_ID` to match so internal descendants cannot contact the user. A recognized provider process without its metadata is rejected. Agent apps without a session integration retain the legacy process-bound behavior for compatibility. Replies arrive as `[super-agent reply request=… message=…]` followed by the text.
 
