@@ -80,6 +80,7 @@ test("Pi must be enabled before it can open requests", () => {
     assert.match(activation, /carry-over and side questions/);
     assert.match(activation, /do not say you opened, moved, copied, mirrored, or posted/);
     assert.match(activation, /short paragraphs, blank lines between sections, and bullets for options/);
+    assert.match(activation, /ask or append.*--choices.*--recommend 2.*1-based/);
 
     const registered = f.run(["register"], session);
     assert.equal(registered.status, 0, registered.stderr);
@@ -338,6 +339,58 @@ test("top-level --help prints protocol usage", () => {
     const result = f.run(["--help"]);
     assert.equal(result.status, 0, result.stderr);
     assert.equal(result.json.usage[0], "herdr-super-agent register");
+    assert.match(result.json.usage[1], / ask .*--body .*\[--choices .*\[--recommend 2\]\]/);
+    assert.match(result.json.usage[2], / append .*--body .*\[--choices .*\[--recommend 2\]\]/);
+  } finally {
+    f.close();
+  }
+});
+
+test("ask and append attach choices and an optional 1-based recommendation to each message", () => {
+  const f = fixture();
+  try {
+    const ask = f.run(["ask", "--title", "Deploy", "--body", "Where?", "--choices", '["Staging","Production"]', "--recommend", "2"]);
+    assert.equal(ask.status, 0, ask.stdout);
+    const append = ["append", ask.json.request];
+    const region = f.run([...append, "--choices", '["East","West"]', "--body", "Which region?"]);
+    assert.equal(region.status, 0, region.stdout);
+    const when = f.run([...append, "--recommend", "1", "--body", "When?", "--choices", '["Now","Later"]']);
+    assert.equal(when.status, 0, when.stdout);
+    const { messages } = f.run(["snapshot"]).json.requests[0];
+    assert.deepEqual(messages.map(({ body, choices, recommend }) => ({ body, choices, recommend })), [
+      { body: "Where?", choices: ["Staging", "Production"], recommend: 2 },
+      { body: "Which region?", choices: ["East", "West"], recommend: null },
+      { body: "When?", choices: ["Now", "Later"], recommend: 1 },
+    ]);
+  } finally {
+    f.close();
+  }
+});
+
+test("choice flags require a body, a valid array and an in-range decimal index", () => {
+  const f = fixture();
+  try {
+    const ask = ["ask", "--title", "Choose"];
+    const body = ["--body", "Which?"];
+    const choices = ["--choices", '["A","B"]'];
+    const { request } = f.run([...ask, ...body]).json;
+    const append = ["append", request];
+    const before = f.run(["snapshot"]).json;
+    for (const args of [
+      [...ask, ...choices], [...append, ...choices], [...ask, ...body, "--choices"],
+      [...ask, "--body", ...choices], [...ask, ...body, '--choices=["A","B"]'],
+      [...append, ...body, ...choices, "--recommend=1"], [...append, ...body, ...choices, "--recommend", "1", "2"],
+      [...ask, ...body, "--choices", "not JSON"], [...ask, ...body, "--choices", "null"],
+      [...append, ...body, "--choices", '["A","A"]'], [...append, ...body, "--recommend", "1"],
+      [...ask, ...body, ...choices, ...choices], [...ask, ...body, ...choices, "--recommend", "1", "--recommend", "2"],
+      [...append, ...body, ...choices, "--recommend"], ["resolve", request, ...choices],
+      ...["0", "3", "1.5", "2.0", "1e0", "0x1", "1x", " 1"].map((n) => [...append, ...body, ...choices, "--recommend", n]),
+    ]) {
+      const result = f.run(args);
+      assert.equal(result.status, 1, args.join(" "));
+      assert.equal(result.json.error.code, "usage", args.join(" "));
+    }
+    assert.deepEqual(f.run(["snapshot"]).json, before);
   } finally {
     f.close();
   }
