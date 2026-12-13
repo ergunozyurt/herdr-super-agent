@@ -90,8 +90,11 @@ function main() {
       if (status().layout !== source || !matches(expected, proof(file))) throw new Error(`Inspect ${file} manually.`);
       unlinkSync(file);
     });
-    patchLayout(clone, modName, process.execPath);
-    atomic(file, `${JSON.stringify(clone, null, 2)}\n`, 0o644);
+    // Like Follow Herdr, start from the original JSON. layout.clone round-trips
+    // some numbers through f32 (e.g. veil: 0.15), which looks like an edit.
+    const installed = { ...structuredClone(layout), id: clone.id ?? layout.id, cloned_from: clone.cloned_from };
+    patchLayout(installed, modName, process.execPath);
+    atomic(file, `${JSON.stringify(installed, null, 2)}\n`, 0o644);
     created[file] = expected = proof(file);
     created[p.base(target)] = create(p.base(target), `${JSON.stringify(layout, null, 2)}\n`);
   } else if (old?.layouts.some(pair => pair.name === source)) {

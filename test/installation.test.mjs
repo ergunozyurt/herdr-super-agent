@@ -35,6 +35,7 @@ else if (op === 'status') {
   console.log(JSON.stringify({layout,errors:process.env.REJECT ? [layout] : []}));
 } else if (cmd === 'layout.clone') {
   const layout = JSON.parse(fs.readFileSync(file(name)));
+  if (layout.veil != null) layout.veil = Math.fround(layout.veil);
   fs.writeFileSync(file(clone),JSON.stringify({...layout,cloned_from:{name}}),{flag:'wx'});
   fs.writeFileSync(active,clone);
   console.log('{}');
@@ -77,6 +78,20 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     assert.match(f.setup().stderr, /Edited or shared/);
     assert.equal(readFileSync(f.skills[1], "utf8"), "edited");
     assert.deepEqual(readReceipt(f), receipt);
+  });
+
+  test("clone serialization cannot turn a new installation into an edited layout", t => {
+    const f = fixture(t);
+    writeFileSync(f.main, JSON.stringify({ ...f.source, veil: 0.15 }));
+    const installed = f.setup();
+    assert.equal(installed.status, 0, installed.stderr);
+    const follow = () => JSON.parse(f.run([f.cli, "follow-herdr", "--dry-run"]).stdout).layouts[0].state;
+    assert.equal(follow(), "current");
+    const file = f.layout("super-agent-main");
+    const layout = JSON.parse(readFileSync(file));
+    assert.equal(layout.veil, 0.15);
+    writeFileSync(file, JSON.stringify({ ...layout, veil: Math.fround(0.15) }));
+    assert.equal(follow(), "edited", "even a small subsequent edit must be protected");
   });
 
   test("setup rolls back a rejected clone and its base without claiming existing files", t => {
