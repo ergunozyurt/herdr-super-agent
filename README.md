@@ -18,6 +18,12 @@ Setup [clones your layout and installs a launcher and skills](#what-it-runs-and-
 
 ![Two questions from the same agent, each with a separate draft](preview.png)
 
+## Feedback
+
+[Report a bug](https://github.com/ergunozyurt/herdr-super-agent/issues/new?template=bug_report.yml) · [Suggest an improvement](https://github.com/ergunozyurt/herdr-super-agent/issues/new?template=feature_request.yml)
+
+Issues are public. Leave out private code, paths, names, requests and credentials.
+
 ## See it in action
 
 One main agent (the lead) coordinates three child agents. Their reports go to the lead. Only questions the lead explicitly sends you appear in your inbox.
@@ -179,7 +185,7 @@ npm run test:e2e                                    # real terminal tests; run i
 herdr-app check ~/.config/herdr-app/mods/super-agent
 ```
 
-- Report your Herdr app and herdr-core versions (`herdr-app --version`, `hc --version`) and your OS with bugs and pull requests.
+- Report your Herdr app and herdr-core versions (`herdr-app --version`, `hc --version`) and your OS with pull requests.
 - Include a screenshot for any visible change, with no private agent names, projects or terminal content.
 - Keep `RECIPE.md` in step with any user-visible behaviour change.
 - Tests belong in `test/`, not in `mods/super-agent/`.
