@@ -79,8 +79,10 @@ test("Pi must be enabled before it can open requests", () => {
     assert.match(activation, /Before asking the user any question/);
     assert.match(activation, /carry-over and side questions/);
     assert.match(activation, /do not say you opened, moved, copied, mirrored, or posted/);
-    assert.match(activation, /short paragraphs, blank lines between sections, and bullets for options/);
-    assert.match(activation, /ask or append.*--choices.*--recommend 2.*1-based/);
+    assert.match(activation, /short paragraphs.*one direct question/);
+    assert.match(activation, /ask and append, default to a free-text reply.*Omit --choices and --recommend/);
+    assert.match(activation, /Only offer choices when a few clear alternatives/);
+    assert.match(activation, /--choices .*Optional: --recommend 2.*1-based/);
 
     const registered = f.run(["register"], session);
     assert.equal(registered.status, 0, registered.stderr);
@@ -356,11 +358,14 @@ test("ask and append attach choices and an optional 1-based recommendation to ea
     assert.equal(region.status, 0, region.stdout);
     const when = f.run([...append, "--recommend", "1", "--body", "When?", "--choices", '["Now","Later"]']);
     assert.equal(when.status, 0, when.stdout);
+    const notes = f.run([...append, "--body", "What should the release notes say?"]);
+    assert.equal(notes.status, 0, notes.stdout);
     const { messages } = f.run(["snapshot"]).json.requests[0];
     assert.deepEqual(messages.map(({ body, choices, recommend }) => ({ body, choices, recommend })), [
       { body: "Where?", choices: ["Staging", "Production"], recommend: 2 },
       { body: "Which region?", choices: ["East", "West"], recommend: null },
       { body: "When?", choices: ["Now", "Later"], recommend: 1 },
+      { body: "What should the release notes say?", choices: null, recommend: null },
     ]);
   } finally {
     f.close();

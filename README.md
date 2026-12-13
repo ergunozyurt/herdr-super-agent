@@ -148,13 +148,13 @@ After the person enables Super Agent for the session, run the registration comma
 
 ```bash
 herdr-super-agent register
-herdr-super-agent ask --title "Deployment" --body "Where should I deploy?" \
-  --choices '["Staging","Production"]' --recommend 1
-herdr-super-agent append <request> --body "One more consideration…"
+herdr-super-agent ask --title "Release notes" --body "What should the release headline say?"
+herdr-super-agent append <request> --body "Where should the headline appear?" \
+  --choices '["Changelog only","Changelog and blog"]'
 herdr-super-agent resolve <request>
 ```
 
-Both `ask` and `append` accept optional `--choices` (2–6 distinct single-line replies of up to 100 characters each) and an optional 1-based `--recommend` index. Always include the question in `--body`. Labels must be unique after trimming. Control characters, the `/resolve` command and `[image N]` markers are reserved. The person can send a custom reply instead.
+Default to a free-text reply, especially for wording, feedback or explanations. Only offer choices when a short list of alternatives helps. Both `ask` and `append` accept optional `--choices` (2–6 distinct single-line replies of up to 100 characters each) and an optional 1-based `--recommend` index. Always include the question in `--body`. Labels must be unique after trimming. Control characters, the `/resolve` command and `[image N]` markers are reserved. The person can send a custom reply instead.
 
 Only enabled top-level agents can open requests. Session registration uses `PI_SESSION_ID`, `CLAUDE_CODE_SESSION_ID`, or Codex's root `CODEX_SESSION_ID`; Codex also requires `CODEX_THREAD_ID` to match so internal descendants cannot contact the user. A recognized provider process without its metadata is rejected. Agent apps without a session integration retain the legacy process-bound behavior for compatibility. Replies arrive as `[super-agent reply request=… message=…]` followed by the text.
 

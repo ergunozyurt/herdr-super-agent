@@ -179,8 +179,10 @@ async function main() {
           "Before asking the user any question or requesting a decision, approval, confirmation, or sign-off—including carry-over and side questions—open a request first.",
           "Use ask once, append for substantive follow-ups, and resolve when no user input remains. Do not duplicate request messages in the terminal.",
           "Keep channel mechanics silent: do not say you opened, moved, copied, mirrored, or posted something to Super Agent unless a command fails or the user explicitly asks.",
-          "Write request bodies for scanning: short paragraphs, blank lines between sections, and bullets for options; end with one direct question.",
-          `For ask or append, offer 2–6 short replies with --choices '["First","Second"]' if useful; --recommend 2 is optional (1-based).`,
+          "Use short paragraphs and end with one direct question.",
+          "For ask and append, default to a free-text reply. Omit --choices and --recommend for names, wording, feedback, or explanations.",
+          "Only offer choices when a few clear alternatives make answering easier.",
+          `Example: --choices '["Staging","Production"]' (2–6 replies). Optional: --recommend 2 (1-based).`,
           "After a reply, act on it. Append only when the user needs a substantive follow-up or you need more input; otherwise resolve.",
         ].join("\n"));
       } catch (error) {
