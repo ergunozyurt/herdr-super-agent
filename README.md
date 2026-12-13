@@ -1,19 +1,29 @@
 # Super Agent
 
-A threaded human-in-the-loop inbox for [Herdr](https://herdr.dev). You run one main agent, the lead, which orchestrates agents across your projects. Their reports land in the lead's terminal, which is why a question asked there gets buried and your half-typed answer collides with incoming text. With Super Agent, the lead opens a **request** instead. The request appears with its own thread under the lead in the Agents sidebar. You answer it there, away from the noise, and the reply is delivered back to the lead's conversation with its ID.
+An agent inbox for [Herdr](https://herdr.dev). Each question from your main agent gets a separate thread and a saved draft. Start a reply, answer another request, then come back to exactly what you were typing.
+
+## Quick start
+
+Use a local Pi, Claude Code or Codex session in Herdr 0.1.16+ with herdr-core and Node.js 22.19+. Ask your agent in Herdr:
 
 ```text
-Agents
-  lead  S                                  ◌
-  ├ ● billing-api: pick the retry schedule   ← a request (new)
-  ├ ○ storefront: how to roll out checkout   ← waiting for your reply
-  ├ ⚙ billing-api                            ← a child agent
-  └ ⚙ storefront
+Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/ergunozyurt/herdr-super-agent
 ```
+
+Setup [clones your layout and installs a launcher and skills](#what-it-runs-and-changes-on-your-machine) after you approve. No new account or external service is needed. [Manual install](#install) · [Update](#update) · [Uninstall](#uninstall)
+
+1. In **Agents**, right-click a main agent → **Enable Super Agent**. Confirm and wait for **…** to become **S**. Only that session is enabled.
+2. Try telling it: *Use Super Agent to ask me whether I want a short or detailed summary.*
+3. Open the request beneath the agent. Type a draft, press **Esc**, then reopen it. **Enter** sends your reply to that agent.
+
+![Two questions from the same agent, each with a separate draft](preview.png)
 
 ## See it in action
 
-A real session: one lead, three repos, a child agent in each.
+One main agent (the lead) coordinates three child agents. Their reports go to the lead. Only questions the lead explicitly sends you appear in your inbox.
+
+<details>
+<summary>Follow a real session in six screenshots</summary>
 
 **1. One lead, three repos.** Each project gets its own agent. The lead coordinates them.
 
@@ -39,6 +49,8 @@ A real session: one lead, three repos, a child agent in each.
 
 ![The lead's summary with only one open request left in the sidebar](docs/images/06-resolved.png)
 
+</details>
+
 ## What it does
 
 - Lets the person explicitly enable or disable Super Agent for one main agent session from that agent's context menu; other agents remain unchanged. Disabling tells the agent first, retires active requests, and rejects later Super Agent commands until re-enabled.
@@ -57,13 +69,7 @@ A real session: one lead, three repos, a child agent in each.
 
 ## Install
 
-Ask your agent in Herdr:
-
-```text
-Read ~/.config/herdr-app/AGENTS.md, then add this mod: https://github.com/ergunozyurt/herdr-super-agent
-```
-
-Or install by hand from a clone of this repository:
+To install by hand instead of using the [quick start](#quick-start), run these commands from a clone of this repository:
 
 ```bash
 cp -R mods/super-agent ~/.config/herdr-app/mods/super-agent

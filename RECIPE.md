@@ -1,6 +1,6 @@
 # Super Agent
 
-Your main agent stops asking questions in its busy terminal. It opens a request instead: a row under it in the Agents sidebar, with its own thread you answer in a dialog. Child agents report to the main agent; only decisions reach you.
+An agent inbox for decisions. Answer questions from Pi, Claude Code or Codex without typing in a busy terminal. Each request has its own thread and saved draft. Your reply goes back to the agent that asked, and follow-ups stay together.
 
 ![Super Agent](preview.png)
 
@@ -17,6 +17,8 @@ Your main agent stops asking questions in its busy terminal. It opens a request 
 ```bash
 node --no-warnings=ExperimentalWarning ~/.config/herdr-app/mods/super-agent/setup.mjs --install-skill
 ```
+
+**First request.** After setup, tell the person to right-click a main agent in Agents → Enable Super Agent, confirm, and wait for the `S` badge. A first prompt to try: “Use Super Agent to ask me whether I want a short or detailed summary.” Open the request beneath the agent, type a draft, hide it with Esc, then reopen it and send with Enter. Never enable an agent automatically.
 
 **Updating.** If Super Agent is already installed, this is an update, not a name clash: replace the files in the existing installed folder rather than adding a second copy such as `super-agent-2` (a renamed copy gets its own empty data directory and its own clone). Then show the installed Super Agent layout and rerun setup; it reuses that layout instead of cloning again and catches it up with any change Herdr made to its source layout unless the person edited it (`--refresh-layout` rebuilds it anyway, keeping the old file). Rerun from any other layout and it makes another clone. The SQLite database is never reset, so requests, threads and drafts persist.
 
