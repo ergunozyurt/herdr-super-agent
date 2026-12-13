@@ -13,7 +13,10 @@ export function fixture(t, modName = "super-agent") {
   const p = installation({ home: join(dir, "user"), appHome: join(dir, "custom app"), modName });
   mkdirSync(p.home);
   mkdirSync(p.layouts, { recursive: true });
-  const copy = () => cpSync(resolve("mods/super-agent"), p.mod, { recursive: true });
+  // Model a fresh checkout, not the local type files Herdr may add to it.
+  const copy = () => cpSync(resolve("mods/super-agent"), p.mod, {
+    recursive: true, filter: path => !/\/(gpui-kit\.d\.ts|jsconfig\.json)$/.test(path),
+  });
   copy();
   const main = p.layout("main");
   const active = join(dir, "active");
