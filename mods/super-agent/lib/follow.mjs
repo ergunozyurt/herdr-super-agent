@@ -68,14 +68,21 @@ function readJson(path) {
 }
 
 // Herdr accepts only a mod's own commands in its palette. Catalog installs can
-// rename the folder; adapt the shipped command without touching custom entries.
+// rename the folder more than once. Match the shipped actions, not just a
+// command suffix that could belong to a custom palette entry.
 export function installPalette(directory, modName) {
-  if (modName === "super-agent") return;
   const file = join(directory, "mod.json");
-  const manifest = JSON.parse(readFileSync(file, "utf8"));
-  const next = manifest.palette?.find(item => item.command === "super-agent.next-request");
-  if (!next) return;
-  next.command = `${modName}.next-request`;
+  const manifest = readJson(file);
+  let changed = false;
+  for (const [title, action] of [["Next request", "next-request"], ["Give feedback on GitHub…", "feedback"]]) {
+    const entry = manifest.palette?.find(item => item.group === "Super Agent" &&
+      item.title === title && item.command?.endsWith(`.${action}`) && !item.args);
+    const command = `${modName}.${action}`;
+    if (!entry || entry.command === command) continue;
+    entry.command = command;
+    changed = true;
+  }
+  if (!changed) return;
   writeAtomic(file, `${JSON.stringify(manifest, null, 2)}\n`);
 }
 
