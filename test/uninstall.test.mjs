@@ -57,6 +57,21 @@ test("preview and cancellation do not write, reconcile, switch or send", t => {
   assert.deepEqual(f.commands(), ["status", "status"]);
 });
 
+test("terminal preview summarises stock files and removal respects an update in progress", async t => {
+  const f = installed(t);
+  let text = "";
+  const output = { isTTY: true, write: s => { text += s; } };
+  const before = tree(f);
+  await uninstall({ p: f, herdrApp: fakeApp(f), dryRun: true, output });
+  assert.match(text, /Preview/);
+  assert.match(text, /verified release files/);
+  assert.match(text, /inbox data/);
+  assert.doesNotMatch(text, /vendor\/|Type UNINSTALL/);
+  assert.deepEqual(tree(f), before);
+  mkdirSync(join(f.appHome, ".super-agent-setup"));
+  assert.match(unchanged(f, [], "UNINSTALL\n"), /Setup in progress/);
+});
+
 test("pending delivery, stale binding and uncertain Core block without reconciliation", t => {
   const f = installed(t);
   const db = new DatabaseSync(f.db);
@@ -66,7 +81,7 @@ test("pending delivery, stale binding and uncertain Core block without reconcili
     INSERT INTO session_bindings VALUES('pi','session','t1','pi',123,1);`);
   db.close();
   const out = unchanged(f, ["--dry-run"]);
-  assert.match(out, /Pending delivery/);
+  assert.match(JSON.parse(out).block.join("\n"), /Pending delivery/);
   assert.match(out, /unknown.*Disable Super Agent/);
   assert.deepEqual(f.commands(), ["status", "get t1 --json"]);
 });

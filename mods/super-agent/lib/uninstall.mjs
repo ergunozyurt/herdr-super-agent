@@ -5,6 +5,7 @@ import { createInterface } from "node:readline/promises";
 import { DatabaseSync } from "node:sqlite";
 import { CoreClient } from "./core.mjs";
 import { inspectLayout } from "./follow.mjs";
+import { withSetupLock } from "./update.mjs";
 import { digest, identity, launcher, matches, proof, readReceipt, releaseFiles, stat } from "./installation.mjs";
 
 // Even SQLite read-only connections can create -shm files or change WAL locks.
@@ -336,10 +337,11 @@ export function applyUninstall(snapshot, herdrApp, purge, output) {
 }
 
 function printPlan(plan, p, output, dryRun) {
-  if (!output.isTTY || dryRun) return output.write(`${JSON.stringify(plan, null, 2)}\n`);
+  if (!output.isTTY) return output.write(`${JSON.stringify(plan, null, 2)}\n`);
+  if (dryRun) output.write("Preview only. Nothing will be removed. Redirect --dry-run to a file for the complete JSON list.\n");
   for (const { from, to } of plan.restore) output.write(`Restore ${JSON.stringify(to)} from ${JSON.stringify(from)}\n`);
   const stock = plan.remove.filter(entry => entry.path.startsWith(`${p.mod}/`) && !entry.directory);
-  output.write(`Remove ${stock.length} verified release files in ${JSON.stringify(p.mod)} and empty installation directories (list with --dry-run).\n`);
+  output.write(`Remove ${stock.length} verified release files in ${JSON.stringify(p.mod)} and empty installation directories.\n`);
   for (const action of ["remove", "keep", "purge"]) {
     for (const entry of plan[action]) {
       if (!stock.includes(entry) && !entry.directory) output.write(`${action}: ${JSON.stringify(entry.path)} — ${entry.reason}\n`);
@@ -353,7 +355,10 @@ export async function uninstall({ p, herdrApp, dryRun, purge, input = process.st
   const snapshot = inspectInstallation(p, herdrApp, purge);
   const plan = planUninstall(snapshot, purge);
   printPlan(plan, p, output, dryRun);
-  if (plan.block.length) throw new Error("Uninstall blocked. No files removed.");
+  if (plan.block.length) {
+    if (output.isTTY) output.write("Uninstall blocked. No files removed.\n");
+    return false; // The plan already contains the reasons. Do not append a second JSON document.
+  }
   if (dryRun) return;
   if (purge && (!input.isTTY || !output.isTTY)) throw new Error("Purge needs a TTY and explicit confirmation.");
   const prompt = createInterface({ input, output });
@@ -361,6 +366,6 @@ export async function uninstall({ p, herdrApp, dryRun, purge, input = process.st
     if (await prompt.question("Type UNINSTALL to continue: ") !== "UNINSTALL") return output.write("Cancelled.\n");
     if (purge && await prompt.question("Permanently delete the listed inbox data? Type PURGE: ") !== "PURGE") return output.write("Cancelled.\n");
   } finally { prompt.close(); }
-  applyUninstall(snapshot, herdrApp, purge, output);
+  await withSetupLock(p.appHome, () => applyUninstall(snapshot, herdrApp, purge, output));
   output.write(purge ? "Uninstalled. Listed inbox data purged.\n" : "Uninstalled. Inbox data kept.\n");
 }

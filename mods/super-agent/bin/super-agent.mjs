@@ -168,7 +168,9 @@ async function main() {
     const { uninstall } = await import("../lib/uninstall.mjs");
     const p = installation({ appHome, modName: installedName });
     if (dirname(dirname(file)) !== p.mod) throw new Error(`Run the installed CLI at ${p.cli}.`);
-    return uninstall({ p, herdrApp, dryRun: options["dry-run"], purge: options.purge });
+    const result = await uninstall({ p, herdrApp, dryRun: options["dry-run"], purge: options.purge });
+    if (result === false) process.exitCode = 1;
+    return;
   }
 
   const store = new InboxStore(dbPath);
