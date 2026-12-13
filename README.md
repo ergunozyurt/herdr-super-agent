@@ -24,6 +24,8 @@ Setup [clones your layout and installs a launcher and skills](#what-it-runs-and-
 
 Issues are public. Leave out private code, paths, names, requests and credentials.
 
+With the Agents panel shown, choose **Super Agent → Give feedback on GitHub…** in the command palette. Your browser contacts GitHub only when you select **Open GitHub**. Super Agent sends no report or inbox data.
+
 ## See it in action
 
 One main agent (the lead) coordinates three child agents. Their reports go to the lead. Only questions the lead explicitly sends you appear in your inbox.
@@ -140,7 +142,7 @@ If you set `HERDR_APP_HOME`, use it in place of `~/.config/herdr-app`. If the ca
 
 ## What it runs and changes on your machine
 
-- **Runs:** Node, and Herdr's `hc` and `herdr-app` commands; `osascript` on macOS when you paste an image with Ctrl+V. It makes no network requests.
+- **Runs:** Node, and Herdr's `hc` and `herdr-app` commands; `osascript` on macOS when you paste an image with Ctrl+V. The mod makes no network requests. For [feedback](#feedback), it asks your system to open the browser (using `open` or `xdg-open` if the native action is unavailable).
 - **Attachments:** pasted images are saved as PNG under `~/.config/herdr-app/data/super-agent/attachments/<request>/`.
 - **Layout:** setup writes a new `~/.config/herdr-app/layouts/super-agent-<layout>.json` clone; it never edits the source layout. When Herdr changes the source layout, the mod rewrites that clone (only if you have not edited it) and remembers the source it was built from in `~/.config/herdr-app/data/super-agent/layout-bases/`.
 - **Data:** a SQLite database at `~/.config/herdr-app/data/super-agent/inbox.sqlite` holds requests, messages, drafts and enabled sessions.

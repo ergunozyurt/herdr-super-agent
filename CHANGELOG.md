@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Super Agent → Give feedback on GitHub…** opens public issues in your browser only after you confirm. The mod sends no reports or inbox data.
+
 ## [0.5.0] - 2026-12-13
 
 ### Added
