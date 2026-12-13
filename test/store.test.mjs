@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { tmpdir } from "node:os";
 import test from "node:test";
@@ -290,14 +290,45 @@ test("notification claims are atomic and exclude the open request", () => {
   }
 });
 
-test("draft saves do not publish a logical change", () => {
+test("draft saves publish only presence changes, leaving the request and notifications alone", () => {
   const f = fixture();
   try {
-    const created = f.store.createRequest({ origin: owner, title: "Question", body: "Need input", now: 1 });
-    const before = f.store.currentRevision();
-    f.store.setDraft({ id: created.id, body: "typing", now: 2 });
-    assert.equal(f.store.currentRevision(), before);
-    assert.equal(f.store.thread(created.id).draft.body, "typing");
+    const { store } = f;
+    const created = store.createRequest({ origin: owner, title: "Question", body: "Need input", now: 1 });
+    const { id, revision } = created;
+    store.claimNotifications();
+    const check = (body, expected, now) => {
+      store.setDraft({ id, body, now });
+      assert.equal(store.currentRevision(), expected);
+      assert.equal(Number(readFileSync(store.revisionPath, "utf8")), expected);
+      assert.equal(store.thread(id).draft.body, body);
+      assert.deepEqual(store.request(id), created);
+      assert.deepEqual(store.claimNotifications(), []);
+    };
+    check("", revision, 2);
+    check("typing", revision + 1, 3);
+    check("edited", revision + 1, 4);
+    assert.throws(() => store.setDraft({ id, body: "", expectedRevision: 0 }), ConflictError);
+    assert.equal(store.currentRevision(), revision + 1);
+    check("", revision + 2, 5);
+    check("", revision + 2, 6);
+    check("new draft", revision + 3, 7);
+    assert.equal(store.markRead({ id, expectedRevision: revision }).status, "waiting-human");
+  } finally {
+    f.close();
+  }
+});
+
+test("a draft presence change does not invalidate an in-flight delivery", () => {
+  const f = fixture();
+  try {
+    const { store } = f;
+    const { id } = store.createRequest({ origin: owner, title: "Question", body: "Need input" });
+    const pending = store.beginHumanDelivery({ id, kind: "message", body: "Answer" });
+    store.setDraft({ id, body: "Next answer" });
+    const finished = store.finishHumanDelivery({ messageId: pending.message.id, status: "submitted" });
+    assert.equal(finished.request.status, "waiting-agent");
+    assert.equal(store.getDraft(id).body, "Next answer");
   } finally {
     f.close();
   }

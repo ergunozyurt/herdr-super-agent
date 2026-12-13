@@ -613,8 +613,9 @@ export class InboxStore {
       this.requireRequest(id);
       const draft = this.getDraft(id);
       if (expectedRevision != null && draft.revision !== Number(expectedRevision)) throw new ConflictError("The draft changed; reload it.");
-      // Drafts have one writer (the thread terminal) and no other view, so saving one
-      // records no logical change and wakes no watcher.
+      // Only presence is visible in the sidebar. Wake watchers on a transition without
+      // changing the request's revision (delivery fence), state or position in the list.
+      if (Boolean(body) !== Boolean(draft.body)) this.nextRevision("draft-presence", id, now);
       const revision = draft.revision + 1;
       this.db.prepare(`
         INSERT INTO drafts(request_id, body, revision, updated_at)
