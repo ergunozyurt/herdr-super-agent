@@ -7,6 +7,12 @@
       "group": "Super Agent",
       "command": "super-agent.next-request",
       "words": "super agent inbox unread reply"
+    },
+    {
+      "title": "Give feedback on GitHub…",
+      "group": "Super Agent",
+      "command": "super-agent.feedback",
+      "words": "super agent report bug suggest improvement issue"
     }
   ]
 }

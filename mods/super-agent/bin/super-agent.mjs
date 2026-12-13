@@ -25,6 +25,10 @@ function herdrApp(args) {
 
 function parse(argv) {
   const [command, ...rest] = argv;
+  if (command === "uninstall") {
+    const bad = rest.find((arg, index) => !["--dry-run", "--purge", "--help"].includes(arg) || rest.indexOf(arg) !== index);
+    if (bad !== undefined) throw Object.assign(new Error(`Unexpected uninstall argument: ${bad}`), { code: "usage" });
+  }
   const positional = [];
   const options = {};
   for (let i = 0; i < rest.length; i += 1) {
@@ -138,6 +142,7 @@ async function main() {
         `herdr-super-agent append <request> --body <message> [--choices '["First","Second"]' [--recommend 2]]`,
         "herdr-super-agent resolve <request>",
         "herdr-super-agent follow-herdr [--layout <name>] [--refresh-layout] [--dry-run]",
+        "herdr-super-agent uninstall [--dry-run] [--purge]",
       ],
     });
     return;
@@ -155,6 +160,16 @@ async function main() {
     });
     print({ ...result, warnings: followWarnings(result) });
     if (result.layouts.some((layout) => layout.state === "failed")) process.exitCode = 1;
+    return;
+  }
+
+  if (command === "uninstall") {
+    const { installation } = await import("../lib/installation.mjs");
+    const { uninstall } = await import("../lib/uninstall.mjs");
+    const p = installation({ appHome, modName: installedName });
+    if (dirname(dirname(file)) !== p.mod) throw new Error(`Run the installed CLI at ${p.cli}.`);
+    const result = await uninstall({ p, herdrApp, dryRun: options["dry-run"], purge: options.purge });
+    if (result === false) process.exitCode = 1;
     return;
   }
 

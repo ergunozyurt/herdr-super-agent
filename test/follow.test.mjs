@@ -40,16 +40,26 @@ function home() {
 const put = (dir, name, layout) => writeFileSync(join(dir, "layouts", `${name}.json`), JSON.stringify(layout));
 const get = (dir, name) => JSON.parse(readFileSync(join(dir, "layouts", `${name}.json`), "utf8"));
 
-test("a renamed catalog install targets its own Next request command on every setup", () => {
+test("catalog renames retarget only the two shipped palette actions, even on a second rename", () => {
   const dir = home();
   const file = join(dir, "mod.json");
   const manifest = JSON.parse(readFileSync("mods/super-agent/mod.json", "utf8"));
-  manifest.palette.push({ command: "app.help" });
+  const custom = [
+    { command: "app.help" },
+    { title: "My feedback", group: "Super Agent", command: "other.feedback" },
+    { title: "Next request", group: "Other", command: "other.next-request" },
+  ];
+  manifest.palette.unshift(...custom);
   writeFileSync(file, JSON.stringify(manifest));
-  installPalette(dir, "super-agent-2");
-  installPalette(dir, "super-agent-2");
-  const installed = JSON.parse(readFileSync(file, "utf8"));
-  assert.deepEqual(installed.palette.map(item => item.command), ["super-agent-2.next-request", "app.help"]);
+  for (const name of ["super-agent-2", "super-agent-2", "inbox", MOD]) {
+    installPalette(dir, name);
+    const installed = JSON.parse(readFileSync(file, "utf8"));
+    assert.deepEqual(installed.palette, [
+      ...custom,
+      { ...manifest.palette.at(-2), command: `${name}.next-request` },
+      { ...manifest.palette.at(-1), command: `${name}.feedback` },
+    ]);
+  }
 });
 
 // A Super Agent clone of `source` as setup leaves it, with its base remembered.

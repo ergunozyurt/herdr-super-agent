@@ -2,7 +2,8 @@
 // Herdr's sheet-side/agents.js in agent-list.js.
 import { div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { agents, terminals, machines, run, settings, theme, shared, setShared, openOverlay, closeOverlay, nextCommand, props, layout, notify, playSound, hc, checking, setBadge } from "herdr";
+import { agents, terminals, machines, run, settings, theme, shared, setShared, openOverlay, closeOverlay, nextCommand, props, layout, notify, playSound, hc, checking, setBadge, exec, window as appWindow } from "herdr";
+import { FeedbackDialog, FEEDBACK_URL } from "./feedback.js";
 import { AgentList } from "./agent-list.js";
 import { InboxClient } from "./inbox-client.js";
 import { HEARTBEAT } from "./thread-bar.js";
@@ -38,11 +39,13 @@ export class AgentsController {
   // Commands reach every shown copy. Share one dialog and one opener across copies
   // of this mod, not across restarts. A hidden thread keeps its own live editor.
   static cycle = new RequestCycle();
+  static feedback = new FeedbackDialog();
   static opening = null;
   static shownThread = null;
 
   init(_props, cx) {
     this.options = props() ?? {};
+    if (this.options.feedback) return;
     this.client = new InboxClient(this.options);
     if (this.options.sortMenu || this.options.agentMenu || this.options.enableConfirm || this.options.disableConfirm) return;
     this.inbox = { revision: 0, requests: [], sessions: [], pendingEnablements: [] };
@@ -65,6 +68,10 @@ export class AgentsController {
     cx.spawn(async (cx) => {
       for (;;) {
         const command = await nextCommand();
+        if (command === "feedback") {
+          AgentsController.feedback.show(this.options.mod, openOverlay);
+          continue;
+        }
         // Sent by a thread terminal on Esc: hide it, keep it running.
         if (command.startsWith("hide-")) {
           this.hideThread(command.slice(5));
@@ -127,6 +134,7 @@ export class AgentsController {
   }
 
   close() {
+    if (this.options.feedback) AgentsController.feedback.closed(this.options.overlay);
     if (AgentsController.opening === this) AgentsController.opening = null;
     if (this.badge) setBadge(null);
   }
@@ -424,10 +432,8 @@ export class AgentsController {
       .child(div().flex_1().min_w(0).truncate().font_semibold().text_size(12.5).child(label));
   }
 
-  enableConfirm(t, cx) {
-    const target = this.options.enableConfirm;
-    const overlay = props().overlay;
-    const button = (id, label, primary, action) => div()
+  dialogButton(t, id, label, primary, action) {
+    return div()
       .id(id)
       .h(31)
       .px(13)
@@ -441,6 +447,32 @@ export class AgentsController {
       .hover((s) => s.bg(primary ? t.accent : t.hover))
       .on_click(action)
       .child(label);
+  }
+
+  feedbackConfirm(t) {
+    const { overlay } = this.options;
+    const open = (_event, cx) => cx.spawn(async (cx) => {
+      const opened = await AgentsController.feedback.confirm(overlay, cx, appWindow()?.platform, exec);
+      if (opened) closeOverlay(overlay);
+      if (opened === false) {
+        this.feedbackFailed = true;
+        cx.notify();
+      }
+    });
+    return v_flex().size_full().p(18).gap(10).bg(t.popover).text_size(13)
+      .child(div().text_size(17).font_semibold().text_color(t.foreground)
+        .child(this.feedbackFailed ? "Couldn’t open GitHub. Open this link in your browser:" : "Give feedback on GitHub?"))
+      .child(div().text_color(t.muted).child("Issues are public. Leave out private code, paths, names, requests and credentials. Super Agent sends no report."))
+      .child(div().text_color(t.foreground).child(FEEDBACK_URL))
+      .child(div().flex_1())
+      .child(h_flex().justify_end().gap(8)
+        .child(this.dialogButton(t, "feedback-close", this.feedbackFailed ? "Close" : "Cancel", false, () => closeOverlay(overlay)))
+        .when(!this.feedbackFailed, el => el.child(this.dialogButton(t, "feedback-open", "Open GitHub", true, open))));
+  }
+
+  enableConfirm(t, cx) {
+    const target = this.options.enableConfirm;
+    const overlay = props().overlay;
     return v_flex()
       .size_full()
       .p(18)
@@ -453,8 +485,8 @@ export class AgentsController {
       .child(div().text_color(t.muted).child("Super Agent will tell this agent how to open requests. While it is enabled, answer its questions in request threads instead of typing into its terminal."))
       .child(div().flex_1())
       .child(h_flex().justify_end().gap(8)
-        .child(button("super-agent-enable-cancel", "Cancel", false, () => closeOverlay(overlay)))
-        .child(button("super-agent-enable-confirm", "Enable", true, () => {
+        .child(this.dialogButton(t, "super-agent-enable-cancel", "Cancel", false, () => closeOverlay(overlay)))
+        .child(this.dialogButton(t, "super-agent-enable-confirm", "Enable", true, () => {
           closeOverlay(overlay);
           run(`${this.options.mod}.enable-${target.terminal}`);
         })));
@@ -592,6 +624,7 @@ export class AgentsController {
 
   render(cx) {
     const t = theme();
+    if (this.options.feedback) return this.feedbackConfirm(t);
     if (this.options.sortMenu) return this.sortMenu(t);
     if (this.options.agentMenu) return this.agentMenu(t);
     if (this.options.enableConfirm) return this.enableConfirm(t, cx);

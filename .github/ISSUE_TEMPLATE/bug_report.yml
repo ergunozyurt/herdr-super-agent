@@ -1,0 +1,25 @@
+name: Report a bug
+description: Tell us what went wrong in Super Agent.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public. Leave out private code, paths, names, requests and credentials.
+        Don't post security vulnerabilities here.
+  - type: textarea
+    id: steps
+    attributes:
+      label: How can we reproduce it?
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: versions
+    attributes:
+      label: Versions (optional)
+      description: Type any you know for Super Agent, Herdr app, Herdr Core, your OS and your agent.
