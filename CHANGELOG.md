@@ -7,9 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-13
+
 ### Added
 
-- **Super Agent → Give feedback on GitHub…** opens public issues in your browser only after you confirm. The mod sends no reports or inbox data.
+- Preview removal with `herdr-super-agent uninstall --dry-run`. Uninstall restores the source layout when needed and keeps inbox data by default. Use `--purge` instead for separately confirmed deletion of verified inbox data.
+- Update in place from a new checkout with `node mods/super-agent/setup.mjs --update super-agent`. Setup records an installation receipt. Unchanged v0.5.0 installs can update without claiming ownership of older layouts, skills, launchers or data.
+- **Super Agent → Give feedback on GitHub…** opens the public issue chooser after confirmation. No inbox data or reports are sent automatically.
+
+### Changed
+
+- Follow the Sign-in example in three new README screenshots. Detailed setup, recovery, agent commands and contribution instructions now have separate guides.
+
+### Fixed
+
+- Preserve source layout numbers on install so Herdr's rounding during cloning doesn't cause a false edit warning.
+- Retarget both shipped palette commands on renamed catalog installations.
 
 ## [0.5.0] - 2026-12-13
 
