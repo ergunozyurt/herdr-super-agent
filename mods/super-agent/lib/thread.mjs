@@ -78,6 +78,15 @@ function shaded(text, width) {
   });
 }
 
+function choiceLabel(message, index) {
+  const recommended = index + 1 === message.recommend ? cyan("  (recommended)") : "";
+  return message.choices[index].trim() + recommended;
+}
+
+function historicalChoices(message, width) {
+  return message.choices.map((_, i) => padWrap(`  ${cyan(i + 1)}  ${choiceLabel(message, i)}`, width));
+}
+
 // Bodies print as logical lines, word-wrapped by padding rather than newlines, so copying
 // a wrapped paragraph from the thread gives back one line. If markdown cannot render, the
 // plain text is shown and `onError` hears why.
@@ -95,14 +104,7 @@ export function formatMessage(message, width = 100, onError = () => {}) {
       lines.push(...text.split("\n").map((line) => padWrap(line, width)));
     }
   }
-  if (message.choices) {
-    lines.push("");
-    message.choices.forEach((choice, index) => {
-      const number = index + 1;
-      const recommendation = number === message.recommend ? cyan("  (recommended)") : "";
-      lines.push(padWrap(`  ${cyan(number)}  ${choice.trim()}${recommendation}`, width));
-    });
-  }
+  if (message.choices) lines.push("", ...historicalChoices(message, width));
   if (message.kind === "resolve" && message.delivery_status === "submitted") lines.push(dim("You resolved this request."));
   const note = deliveryNote(message);
   if (note) lines.push(note);
@@ -209,10 +211,34 @@ export function runThread({
   const write = (text) => output.write(`\x1b[?2026h${text}\x1b[?2026l`);
   const value = () => editor.getExpandedText();
 
-  // Historical choices stay readable, but only the latest question can fill an empty editor.
-  function choiceMessage() {
-    const latest = request?.messages.at(-1);
-    if (latest?.choices && !pending && !pasting && !value()) return latest;
+  // The last row is the actual editor. Nonempty drafts always own the keys,
+  // even if another set of choices arrives while the person is typing.
+  let selected = 0;
+  const latestChoices = () => shown.at(-1)?.choices ? shown.at(-1) : null;
+
+  function pickerLines(message, w) {
+    const editing = Boolean(value()) || selected === null;
+    const active = editing ? message.choices.length : selected;
+    const lines = [];
+    const room = Math.max(1, w - 3);
+    const rows = message.choices.map((_, i) => pi.wrapTextWithAnsi(choiceLabel(message, i), room));
+    const compact = rows.flat().length + 5 > (output.rows || 24);
+    rows.forEach((parts, i) => {
+      const focused = i === active;
+      if (compact && !focused) parts = [pi.truncateToWidth(choiceLabel(message, i), room)];
+      parts.forEach((part, j) => {
+        lines.push(focused ? (j ? "  " : cyan("› ")) + bold(part) : "  " + part);
+      });
+    });
+    if (editing) {
+      const [, first, ...rest] = editor.render(Math.max(2, room));
+      lines.push(cyan("› ") + first, ...rest.map(line => "  " + line));
+    } else {
+      lines.push(active === message.choices.length ? cyan("› Type your own reply") : dim("  Type your own reply"));
+    }
+    const help = editing ? "Enter sends · Shift+Enter adds a line" : "↑↓ choose · Enter to edit · or just type";
+    lines.push(pi.truncateToWidth(status || dim(help), w - 1));
+    return lines;
   }
 
   function eraseRegion() {
@@ -224,12 +250,17 @@ export function runThread({
   function regionText() {
     if (finished) return "";
     const w = width();
-    const rendered = editor.render(Math.max(2, w - 1));
-    const note = pending ? cyan("Sending… · Read-only · Esc hides · Herdr Core may wait for unsent text") : status;
-    const lines = note ? [rendered[0], pi.truncateToWidth(note, w - 1), ...rendered.slice(1)] : rendered;
-    const offered = choiceMessage();
-    if (offered) lines.unshift(pi.truncateToWidth(dim(`F1–F${offered.choices.length} fills a reply · Edit before sending or type your own`), w - 1));
+    const offered = latestChoices();
+    let lines;
+    if (offered && !pending) {
+      lines = pickerLines(offered, w);
+    } else {
+      lines = editor.render(Math.max(2, w - 1));
+      const note = pending ? cyan("Sending… · Read-only · Esc hides · Herdr Core may wait for unsent text") : status;
+      if (note) lines.splice(1, 0, pi.truncateToWidth(note, w - 1));
+    }
     let row = lines.findIndex((line) => line.includes(CURSOR));
+    const cursor = row === -1 ? "\x1b[?25l" : "\x1b[?25h";
     let col = 0;
     if (row === -1) row = lines.length - 1;
     else col = pi.visibleWidth(lines[row].slice(0, lines[row].indexOf(CURSOR)).replace(PI_MARKER, ""));
@@ -237,13 +268,21 @@ export function runThread({
     const up = clean.length - 1 - row;
     cursorInRegion = row;
     drawn = true;
-    return `${clean.join("\r\n")}${up ? `\x1b[${up}A` : ""}\x1b[${col + 1}G`;
+    return `${cursor}${clean.join("\r\n")}${up ? `\x1b[${up}A` : ""}\x1b[${col + 1}G`;
   }
 
   const render = () => { if (!finished) write(eraseRegion() + regionText()); };
   const print = (text) => write(eraseRegion() + crlf(text) + regionText());
   const markdownFailed = (error) => { status = red(`Markdown not rendered: ${error.message}`); };
-  const transcript = () => crlf(header + shown.map((message) => formatMessage(message, width(), markdownFailed)).join(""));
+  // The latest choices live in the redraw region. Commit them to native
+  // scrollback once, when the next message takes their place.
+  function transcriptFrom(start) {
+    const previous = shown[start - 1];
+    const history = previous?.choices ? historicalChoices(previous, width()).join("\n") + "\n\n" : "";
+    return history + shown.slice(start).map(message =>
+      formatMessage(message === latestChoices() ? { ...message, choices: null } : message, width(), markdownFailed)
+    ).join("");
+  }
 
   function resized() {
     if (finished) return;
@@ -256,7 +295,7 @@ export function runThread({
     drawn = false;
     header = heading();
     editor.invalidate();
-    write(`\x1b[2J\x1b[3J\x1b[H${transcript()}${regionText()}`);
+    write(`\x1b[2J\x1b[3J\x1b[H${crlf(header + transcriptFrom(0))}${regionText()}`);
   }
 
   function saveDraft() {
@@ -309,9 +348,10 @@ export function runThread({
     // the hold, insert the finalized reply before it in the transcript.
     const previous = shown;
     shown = thread.messages.filter((message) => message.delivery_status !== "pending");
+    if (previous.at(-1)?.id !== shown.at(-1)?.id) selected = 0;
     if (previous.length && previous.at(-1).id !== shown[previous.length - 1]?.id) reprint();
     else if (shown.length > previous.length) {
-      print(shown.slice(previous.length).map((message) => formatMessage(message, width(), markdownFailed)).join(""));
+      print(transcriptFrom(previous.length));
     }
     if (thread.status === "resolved") stop("Resolved.");
     return thread;
@@ -414,16 +454,26 @@ export function runThread({
       }
       return;
     }
-    const offered = choiceMessage();
-    if (offered) {
-      const index = offered.choices.findIndex((_, i) => pi.matchesKey(data, `f${i + 1}`));
-      if (index !== -1) {
-        // A follow-up may already be in SQLite but not on screen. Never pick from it unseen.
-        const current = refresh();
-        if (current && !finished && offered.id === choiceMessage()?.id) editor.insertTextAtCursor(offered.choices[index].trim());
+    const offered = latestChoices();
+    if (offered && !value() && !pasting) {
+      const count = offered.choices.length;
+      const step = pi.matchesKey(data, "up") ? -1 : pi.matchesKey(data, "down") ? 1 : 0;
+      if (step) {
+        selected = ((selected ?? count) + step + count + 1) % (count + 1);
+        return render();
+      }
+      if (pi.matchesKey(data, "enter")) {
+        // A follow-up might already be in SQLite but not on screen.
+        if (refresh() && !finished && offered.id === latestChoices()?.id) {
+          const choice = offered.choices[selected];
+          selected = null;
+          if (choice) editor.insertTextAtCursor(choice.trim());
+        }
         return render();
       }
     }
+    // A held Enter must not both pick an option and submit it.
+    if (offered && pi.matchesKey(data, "enter") && pi.isKeyRepeat(data)) return;
     // With suggestions open, Esc closes them and Enter on a partial command only accepts
     // the suggestion (as Tab does), so "/re" + Enter fills in "/resolve" rather than
     // resolving at once. A fully typed "/resolve" + Enter still resolves.
@@ -449,6 +499,7 @@ export function runThread({
 
   editor.onSubmit = send;
   editor.onChange = () => {
+    if (latestChoices() && !value()) selected = latestChoices().choices.length;
     if (!restoring && !draftFailed) status = "";
     clearTimeout(draftTimer);
     draftTimer = setTimeout(saveDraft, DRAFT_DELAY);

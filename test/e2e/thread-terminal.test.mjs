@@ -41,6 +41,27 @@ test("real terminal delivers a multi-line reply and Esc preserves its draft", { 
   }
 });
 
+test("real choice picker applies on Enter and accepts custom typing immediately", { skip: !enabled }, async () => {
+  const f = await createFixture();
+  try {
+    const id = f.cli(["ask", "--title", "Deploy", "--body", "Target?", "--choices", '["Staging","Production"]']).json.request;
+    const terminal = f.startThread(id);
+    await f.waitForScreen(terminal, /› Staging/);
+    f.keys(terminal, "down", "enter");
+    await f.waitForScreen(terminal, /› Production[\s\S]*Enter sends/);
+    await f.waitForSnapshot(s => s.requests[0]?.draft?.body === "Production");
+    assert.deepEqual(f.sent(), []);
+    f.keys(terminal, "ctrl+c", "up", "n", "o", "enter");
+    const sent = await f.waitForSent(1);
+    assert.match(sent[0].at(-1), /\nno$/);
+    const screen = await f.waitForScreen(terminal, /\bno\b/);
+    assert.equal(screen.match(/Staging/g)?.length, 1);
+    assert.doesNotMatch(screen, /Enter to edit/);
+  } finally {
+    await f.cleanup();
+  }
+});
+
 test("failed delivery restores text in the real terminal", { skip: !enabled }, async () => {
   const fixture = await createFixture();
   try {
