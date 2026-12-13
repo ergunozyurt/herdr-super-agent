@@ -14,4 +14,6 @@ When this session is enabled, Super Agent is the channel for every question dire
 5. **Write for scanning.** Use short paragraphs, blank lines between sections, and bullets for options or steps. End with one direct question. Avoid dense walls of text.
 6. **Fail visibly, not by falling back.** If a Super Agent command fails, report the failure in the terminal. Do not ask the question there instead.
 
+For a decision with short alternatives, add `--choices '["Staging","Production"]' --recommend 1` to `ask` or `append` alongside the question in `--body`. Use 2–6 distinct single-line replies (100 characters each at most). The recommendation is optional and numbered from 1. The user can edit a choice or reply freely; act only on the actual reply.
+
 If the activation message asks you to register, run `herdr-super-agent register` once before opening requests.

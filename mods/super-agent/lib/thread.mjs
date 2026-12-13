@@ -95,6 +95,14 @@ export function formatMessage(message, width = 100, onError = () => {}) {
       lines.push(...text.split("\n").map((line) => padWrap(line, width)));
     }
   }
+  if (message.choices) {
+    lines.push("");
+    message.choices.forEach((choice, index) => {
+      const number = index + 1;
+      const recommendation = number === message.recommend ? cyan("  (recommended)") : "";
+      lines.push(padWrap(`  ${cyan(number)}  ${choice.trim()}${recommendation}`, width));
+    });
+  }
   if (message.kind === "resolve" && message.delivery_status === "submitted") lines.push(dim("You resolved this request."));
   const note = deliveryNote(message);
   if (note) lines.push(note);
@@ -201,6 +209,12 @@ export function runThread({
   const write = (text) => output.write(`\x1b[?2026h${text}\x1b[?2026l`);
   const value = () => editor.getExpandedText();
 
+  // Historical choices stay readable, but only the latest question can fill an empty editor.
+  function choiceMessage() {
+    const latest = request?.messages.at(-1);
+    if (latest?.choices && !pending && !pasting && !value()) return latest;
+  }
+
   function eraseRegion() {
     if (!drawn) return "";
     drawn = false;
@@ -213,6 +227,8 @@ export function runThread({
     const rendered = editor.render(Math.max(2, w - 1));
     const note = pending ? cyan("Sending… · Read-only · Esc hides · Herdr Core may wait for unsent text") : status;
     const lines = note ? [rendered[0], pi.truncateToWidth(note, w - 1), ...rendered.slice(1)] : rendered;
+    const offered = choiceMessage();
+    if (offered) lines.unshift(pi.truncateToWidth(dim(`F1–F${offered.choices.length} fills a reply · Edit before sending or type your own`), w - 1));
     let row = lines.findIndex((line) => line.includes(CURSOR));
     let col = 0;
     if (row === -1) row = lines.length - 1;
@@ -397,6 +413,16 @@ export function runThread({
         hide();
       }
       return;
+    }
+    const offered = choiceMessage();
+    if (offered) {
+      const index = offered.choices.findIndex((_, i) => pi.matchesKey(data, `f${i + 1}`));
+      if (index !== -1) {
+        // A follow-up may already be in SQLite but not on screen. Never pick from it unseen.
+        const current = refresh();
+        if (current && !finished && offered.id === choiceMessage()?.id) editor.insertTextAtCursor(offered.choices[index].trim());
+        return render();
+      }
     }
     // With suggestions open, Esc closes them and Enter on a partial command only accepts
     // the suggestion (as Tab does), so "/re" + Enter fills in "/resolve" rather than

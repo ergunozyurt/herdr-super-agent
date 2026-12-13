@@ -379,6 +379,53 @@ test("a second Ctrl+V while one is saving is ignored, so numbers never repeat", 
   }
 });
 
+test("only an explicit choice fills the editor; the reply stays editable across follow-ups", async () => {
+  const f = fixture();
+  const id = f.request.id;
+  try {
+    f.store.appendAgent({ id, origin: owner, body: "Which target?", choices: ["Staging", "Production"], recommend: 2 });
+    await until(() => f.screen.includes("F1–F2"), "choice keys");
+    assert.match(stripAnsi(f.screen), /2  Production  \(recommended\)/);
+    f.input.keys("\r", "\x1bOP", "\x1bOQ", "\x1b");
+    assert.equal(f.sent.length, 0);
+    assert.equal(f.store.getDraft(id).body, "Staging");
+
+    f.store.appendAgent({ id, origin: owner, body: "Revised targets", choices: ["Sandbox", "Preview"] });
+    await until(() => f.screen.includes("Revised targets"), "new choices");
+    f.input.keys("\x1bOQ", " first", "\r");
+    await until(() => f.sent.length === 1, "edited reply");
+    assert.match(f.sent[0], /\nStaging first$/);
+    f.input.keys("\x1bOP", "\x1b");
+    assert.equal(f.store.getDraft(id).body, "");
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
+test("a shortcut never picks an unseen follow-up or reuses choices after plain text", async () => {
+  const f = fixture();
+  const id = f.request.id;
+  try {
+    f.store.appendAgent({ id, origin: owner, body: "Target?", choices: ["Staging", "Production"] });
+    await until(() => f.screen.includes("F1–F2"), "choice keys");
+    f.store.appendAgent({ id, origin: owner, body: "Time?", choices: ["Today", "Tomorrow"] });
+    f.input.keys("\x1bOQ", "\x1b");
+    assert.equal(f.store.getDraft(id).body, "");
+    f.input.keys("\x1bOQ", "\x1b");
+    assert.equal(f.store.getDraft(id).body, "Tomorrow");
+    f.input.keys("\x03");
+    f.store.appendAgent({ id, origin: owner, body: "Write another time." });
+    await until(() => f.screen.includes("Write another time."), "plain follow-up");
+    f.input.keys("\x1bOP", "Next week", "\x1b");
+    assert.equal(f.store.getDraft(id).body, "Next week");
+    assert.equal(f.sent.length, 0);
+    await end(f);
+  } finally {
+    f.close();
+  }
+});
+
 test("Enter on a /resolve suggestion only fills it in", async () => {
   const f = fixture();
   try {
