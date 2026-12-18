@@ -265,7 +265,11 @@ export function followHerdr({ appHome, modName, herdrApp, layouts = null, node =
         Object.assign(result, { state: "failed", backup: null, error: unchecked ? `could not check it with herdr-app status, so it was put back: ${unchecked}` : JSON.stringify(mine) });
       } else {
         saveBase(appHome, modName, result.layout, result.sourceLayout);
-        if (result.before) recordRebuild(installation({ appHome, modName }), result);
+        try {
+          if (result.before) recordRebuild(installation({ appHome, modName }), result);
+        } catch (error) {
+          Object.assign(result, { state: "failed", error: `it was rebuilt but its proof could not be recorded: ${error.message}` });
+        }
       }
     }
   }

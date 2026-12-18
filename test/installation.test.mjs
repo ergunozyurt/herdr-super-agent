@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -240,6 +240,31 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     assert.equal(saved.version, 2);
     assert.ok(matches(readReceipt(f).files[file], proof(file)));
     assert.equal(JSON.parse(f.run([f.cli, "follow-herdr", "--dry-run"]).stdout).layouts[0].state, "current");
+  });
+
+  test("one run records every renamed layout", t => {
+    const f = fixture(t);
+    assert.equal(f.setup().status, 0);
+    writeFileSync(f.layout("work"), JSON.stringify({ ...f.source, terminal_padding: [4, 4] }));
+    writeFileSync(f.active, "work");
+    assert.equal(f.setup().status, 0);
+    const files = ["super-agent-main", "super-agent-work"].map(name => f.layout(name));
+    const receipt = readReceipt(f);
+    assert.equal(receipt.layouts.length, 2);
+    for (const file of files) {
+      const { title, ...rest } = JSON.parse(readFileSync(file));
+      rmSync(file);
+      writeFileSync(file, JSON.stringify(rest, null, 2));
+      receipt.files[file] = proof(file);
+    }
+    asVersion1(f, receipt);
+    const run = f.run([f.cli, "follow-herdr"]);
+    assert.equal(run.status, 0, run.stdout);
+    assert.deepEqual(JSON.parse(run.stdout).layouts.map(l => l.state), ["retitled", "retitled"]);
+    const saved = readReceipt(f);
+    for (const file of files) assert.ok(matches(saved.files[file], proof(file)), file);
+    assert.deepEqual(readdirSync(f.layouts).filter(name => name.endsWith(".json")).sort(),
+      ["main.json", "super-agent-main.json", "super-agent-work.json", "work.json"], "renamed in place, no copies");
   });
 
   test("proofs do not depend on the folders above an installation", t => {

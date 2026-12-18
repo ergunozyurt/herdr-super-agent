@@ -201,8 +201,10 @@ export function saveReceipt(p, receipt) {
 
 // Never promote a reused layout, edited clone, or different source to owned.
 export function recordRebuild(p, result) {
-  if (result.receipt && !matches(proof(p.receipt), result.receiptProof)) throw new Error(`Receipt changed during rebuild: ${p.receipt}`);
-  const receipt = result.receipt ? structuredClone(result.receipt) : readReceipt(p);
+  // Use the receipt checked before the rebuild while it's still the one on disk; once
+  // anything (such as recording another layout in the same run) has saved it, read it again.
+  const unchanged = result.receipt && matches(proof(p.receipt), result.receiptProof);
+  const receipt = unchanged ? structuredClone(result.receipt) : readReceipt(p);
   if (!receipt?.layouts.some(({ name, source }) => name === result.layout && source === result.source)) return;
   const file = p.layout(result.layout);
   if (!["updated", "retitled"].includes(result.state) || !matches(receipt.files[file], result.before)) return;
