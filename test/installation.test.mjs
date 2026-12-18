@@ -5,7 +5,30 @@ import { dirname, join, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import test from "node:test";
-import { digest, installation, matches, proof, readReceipt, releaseFiles } from "../mods/super-agent/lib/installation.mjs";
+import { digest, installation, matches, proof, readReceipt, releaseFiles, stat } from "../mods/super-agent/lib/installation.mjs";
+
+// Rewrite a receipt as v0.6.0 recorded it after the device number changed and
+// "/" was replaced: unknown root hashes above each anchor and another device.
+function asVersion1(f, receipt, dev = stat(f.data).dev + 3n) {
+  const anchors = [f.home, f.mod, f.layouts, f.data];
+  const roots = Object.fromEntries(anchors.map(root => [root, digest(`old ${root}`)]));
+  const old = path => {
+    const anchor = anchors.filter(root => path.startsWith(`${root}/`)).sort((a, b) => b.length - a.length)[0];
+    let at = anchor;
+    return path.slice(anchor.length + 1).split("/").reduce((id, part) => {
+      const s = stat(at = join(at, part));
+      return digest(`${id}:${dev}:${s.ino}:${s.birthtimeNs}`);
+    }, roots[anchor]);
+  };
+  const v1 = {
+    ...receipt, version: 1, roots,
+    files: Object.fromEntries(Object.entries(receipt.files).map(([path, entry]) => [path, { ...entry, id: old(path) }])),
+    skillDirs: Object.fromEntries(Object.keys(receipt.skillDirs).map(path => [path, old(path)])),
+    database: receipt.database && old(f.db),
+  };
+  writeFileSync(f.receipt, JSON.stringify({ receipt: v1, checksum: digest(JSON.stringify(v1)) }));
+  return v1;
+}
 
 export function fixture(t, modName = "super-agent") {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "installation-")));
@@ -133,6 +156,90 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     symlinkSync(`${f.data}.old`, f.data);
     assert.throws(() => readReceipt(f), /Unsafe/);
     assert.throws(() => f.layout("../escape"), /Unsafe/);
+  });
+
+  test("a v0.6.0 receipt keeps every claim after a restart or OS update", t => {
+    const f = fixture(t);
+    assert.equal(f.setup().status, 0);
+    const current = readReceipt(f);
+    assert.equal(current.version, 2);
+    assert.ok(current.database && current.layouts.length && Object.keys(current.skillDirs).length);
+    const v1 = asVersion1(f, current);
+    assert.deepEqual(readReceipt(f), current);
+    assert.equal(JSON.parse(readFileSync(f.receipt)).receipt.version, 1, "reading never writes");
+
+    // Same bytes in a new file is not the file setup created.
+    const notice = join(f.mod, "NOTICE");
+    const bytes = readFileSync(notice);
+    rmSync(notice);
+    writeFileSync(notice, bytes);
+    const migrated = readReceipt(f);
+    assert.equal(migrated.files[notice].id, "0".repeat(64));
+    assert.equal(migrated.files[notice].sha256, current.files[notice].sha256);
+    assert.ok(matches(migrated.files[f.cli], proof(f.cli)));
+
+    // A copied old receipt cannot prove anything about another installation.
+    const g = fixture(t);
+    assert.equal(g.setup().status, 0);
+    writeFileSync(g.receipt, JSON.stringify({ receipt: v1, checksum: digest(JSON.stringify(v1)) }));
+    assert.throws(() => readReceipt(g), /Invalid or substituted/);
+
+    // The next setup records version 2 with the same ownership.
+    rmSync(notice);
+    writeFileSync(notice, bytes, { flag: "wx" });
+    asVersion1(f, current);
+    const rerun = f.setup();
+    assert.equal(rerun.status, 0, rerun.stderr);
+    const saved = JSON.parse(readFileSync(f.receipt)).receipt;
+    assert.equal(saved.version, 2);
+    assert.deepEqual(saved.layouts, current.layouts);
+    assert.ok(saved.database && Object.keys(saved.skillDirs).length);
+  });
+
+  test("proofs do not depend on the folders above an installation", t => {
+    const f = fixture(t);
+    assert.equal(f.setup().status, 0);
+    const before = readReceipt(f);
+    const moved = `${f.dir}-moved`;
+    renameSync(f.dir, moved);
+    t.after(() => rmSync(moved, { recursive: true, force: true }));
+    const g = installation({ home: join(moved, "user"), appHome: join(moved, "custom app"), modName: f.modName });
+    assert.equal(proof(g.cli).id, before.files[f.cli].id);
+  });
+
+  test("setup names its layout; older layouts get the name only when owned or on request", t => {
+    const f = fixture(t);
+    assert.equal(f.setup().status, 0);
+    const file = f.layout("super-agent-main");
+    assert.equal(JSON.parse(readFileSync(file)).title, "Super Agent");
+    const untitle = () => {
+      const { title, ...rest } = JSON.parse(readFileSync(file));
+      rmSync(file);
+      writeFileSync(file, JSON.stringify(rest, null, 2));
+    };
+    const save = receipt => writeFileSync(f.receipt, JSON.stringify({ receipt, checksum: digest(JSON.stringify(receipt)) }));
+    untitle();
+    const receipt = readReceipt(f);
+    receipt.files[file] = proof(file);
+    save(receipt);
+    const owned = f.run([f.cli, "follow-herdr"]);
+    assert.equal(owned.status, 0, owned.stdout);
+    assert.equal(JSON.parse(owned.stdout).layouts[0].state, "retitled");
+    assert.equal(JSON.parse(readFileSync(file)).title, "Super Agent");
+    assert.ok(matches(readReceipt(f).files[file], proof(file)), "the rewrite is recorded");
+
+    // A layout this installation doesn't own keeps its file name until asked.
+    rmSync(f.receipt);
+    assert.equal(f.setup().status, 0);
+    assert.deepEqual(readReceipt(f).layouts, []);
+    untitle();
+    const dry = JSON.parse(f.run([f.cli, "follow-herdr"]).stdout).layouts[0];
+    assert.equal(dry.state, "current");
+    assert.equal(JSON.parse(readFileSync(file)).title, undefined);
+    const asked = JSON.parse(f.run([f.cli, "follow-herdr", "--refresh-layout"]).stdout).layouts[0];
+    assert.equal(asked.state, "retitled");
+    assert.equal(JSON.parse(readFileSync(file)).title, "Super Agent");
+    assert.deepEqual(readReceipt(f).layouts, [], "asking does not grant ownership");
   });
 
   test("only accepted automatic rebuilds update proof; reused layouts stay unowned", t => {

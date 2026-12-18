@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
-import { upstream, agentsDrift, compareVersions, namesLayout, followHerdr, followLayout, followWarnings, inspectLayout, installPalette, patchLayout, saveBase } from "../mods/super-agent/lib/follow.mjs";
+import { upstream, agentsDrift, canonical, compareVersions, namesLayout, followHerdr, followLayout, followWarnings, inspectLayout, installPalette, layoutTitle, patchLayout, saveBase } from "../mods/super-agent/lib/follow.mjs";
 
 const MOD = "super-agent";
 const NODE = "/usr/bin/node";
@@ -63,8 +63,8 @@ test("catalog renames retarget only the two shipped palette actions, even on a s
 });
 
 // A Super Agent clone of `source` as setup leaves it, with its base remembered.
-function install(dir, source, { base = true } = {}) {
-  const clone = { cloned_from: { name: "main", version: "0.1.11" }, ...patchLayout(structuredClone(source), MOD, NODE) };
+function install(dir, source, { base = true, title = "Super Agent" } = {}) {
+  const clone = { cloned_from: { name: "main", version: "0.1.11" }, ...(title ? { title } : {}), ...patchLayout(structuredClone(source), MOD, NODE) };
   put(dir, "super-agent-main", clone);
   if (base) saveBase(dir, MOD, "super-agent-main", source);
 }
@@ -103,6 +103,28 @@ test("an untouched layout is rebuilt from its changed source, keeping its Agents
   // Matching its source again refreshes the remembered base, so the next Herdr change rebuilds it.
   put(dir, "main", shipped());
   assert.equal(follow(dir).state, "updated");
+});
+
+test("Super Agent layouts show a readable name, kept through rebuilds", () => {
+  assert.deepEqual(["super-agent-main", "super-agent-main-2", "super-agent-terminals"].map(layoutTitle),
+    ["Super Agent", "Super Agent 2", "Super Agent (terminals)"]);
+  const dir = home();
+  put(dir, "main", shipped());
+  install(dir, shipped(), { title: null });
+  const before = get(dir, "super-agent-main");
+  const result = follow(dir);
+  assert.equal(result.state, "retitled");
+  assert.equal(result.backup, null);
+  assert.match(followWarnings({ layouts: [result], agents: { state: "current" } }).join(), /super-agent-main now shows as “Super Agent”/);
+  const titled = get(dir, "super-agent-main");
+  assert.equal(titled.title, "Super Agent");
+  assert.equal(canonical(titled, MOD), canonical(before, MOD));
+  assert.equal(follow(dir).state, "current");
+  // The person's own name for it is not an edit and survives a rebuild.
+  put(dir, "super-agent-main", { ...titled, title: "Inbox" });
+  put(dir, "main", shipped({ extra: true }));
+  assert.equal(follow(dir).state, "updated");
+  assert.equal(get(dir, "super-agent-main").title, "Inbox");
 });
 
 test("a layout with its own edits is left alone until a refresh, which keeps a backup", () => {

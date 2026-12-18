@@ -47,21 +47,29 @@ export function patchLayout(layout, modName, node) {
   return layout;
 }
 
-// A layout as text that ignores key order, clone bookkeeping and which Agents mod it shows,
-// so a Super Agent layout compares equal to the layout it was made from.
+// The name Herdr shows for a Super Agent layout instead of its file name.
+export function layoutTitle(layoutName) {
+  const rest = layoutName.replace(/^super-agent-/, "");
+  if (rest === "main") return "Super Agent";
+  const copy = /^main-(\d+)$/.exec(rest);
+  return copy ? `Super Agent ${copy[1]}` : `Super Agent (${rest})`;
+}
+
+// A layout as text that ignores key order, clone bookkeeping, its shown name and which Agents
+// mod it shows, so a Super Agent layout compares equal to the layout it was made from.
 export function canonical(layout, modName) {
-  const walk = (value) => {
+  const walk = (value, root = false) => {
     if (Array.isArray(value)) return value.map(walk);
     if (!value || typeof value !== "object") return value;
     const out = {};
     for (const key of Object.keys(value).sort()) {
-      if (key === "cloned_from") continue;
+      if (key === "cloned_from" || (root && key === "title")) continue;
       out[key] = walk(value[key]);
     }
     if (isOwnBlock(modName)(value) || isShippedAgents(value)) out.content = { mod: "agents" };
     return out;
   };
-  return JSON.stringify(walk(layout));
+  return JSON.stringify(walk(layout, true));
 }
 
 function readJson(path) {
@@ -172,12 +180,15 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
     return { ...result, state: "edited", known: false };
   }
   const base = existsSync(basePath) ? readJson(basePath) : null;
-  if (mine === canonical(source, modName)) {
+  // Layouts made before titles existed get one once, when they're ours to rewrite.
+  const untitled = current.title === undefined;
+  if (mine === canonical(source, modName) && !(untitled && (refresh || !receipt || owned))) {
     // Matching its source is the best evidence of no edits: remember this source as its base.
     if (!dryRun && (!base || canonical(base, modName) !== mine)) saveBase(appHome, modName, layoutName, source);
     return { ...result, state: "current" };
   }
-  const untouched = Boolean(base) && mine === canonical(base, modName);
+  const retitled = mine === canonical(source, modName);
+  const untouched = retitled || (Boolean(base) && mine === canonical(base, modName));
   if (!untouched && !refresh) return { ...result, state: "edited", known: Boolean(base) };
 
   const ownNode = nodes(current, isOwnBlock(modName))[0].content.props.node;
@@ -185,14 +196,16 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
     ...structuredClone(source),
     id: current.id ?? source.id,
     cloned_from: { name: sourceName, version: herdrVersion ?? current.cloned_from.version ?? null },
+    title: current.title ?? layoutTitle(layoutName),
   };
   patchLayout(next, modName, node ?? ownNode);
   const backup = untouched ? null : `${file}.old-${now}`;
-  if (dryRun) return { ...result, state: untouched ? "updated" : "refreshed", backup: null, dryRun: true };
+  const state = retitled ? "retitled" : untouched ? "updated" : "refreshed";
+  if (dryRun) return { ...result, state, backup: null, dryRun: true };
   const previous = readFileSync(file, "utf8");
   if (backup) writeFileSync(backup, previous, { flag: "wx" });
   writeAtomic(file, layoutText(next));
-  return { ...result, state: untouched ? "updated" : "refreshed", backup, previous, sourceLayout: source, before, after: receipt && proof(file) };
+  return { ...result, state, backup, previous, sourceLayout: source, before, after: receipt && proof(file) };
 }
 
 export function restoreLayout(appHome, layoutName, previous) {
@@ -310,6 +323,7 @@ export function followWarnings({ layouts, agents }) {
         : `${result.layout} no longer follows Herdr: its source layout ${result.source} no longer has exactly one Agents panel to replace.`);
     }
     if (result.state === "updated") warnings.push(`${result.layout} was rebuilt from Herdr's current ${result.source}.`);
+    if (result.state === "retitled") warnings.push(`${result.layout} now shows as “${layoutTitle(result.layout)}”.`);
     if (result.state === "refreshed") warnings.push(`${result.layout} was rebuilt from Herdr's current ${result.source}; your previous version is ${result.backup}.`);
     if (result.state === "failed") warnings.push(`${result.layout} could not follow ${result.source ?? "its source"}: ${result.error}`);
   }

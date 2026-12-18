@@ -27,7 +27,7 @@ These paths are relative to the app home. `<mod>` is the **installed folder name
 | Path | Contents |
 | --- | --- |
 | `mods/<mod>/` | Installed code, including `setup.mjs` and `bin/super-agent.mjs` |
-| `layouts/<layout>.json` | Super Agent layout; `cloned_from.name` identifies its source |
+| `layouts/<layout>.json` | Super Agent layout, shown in Herdr as “Super Agent”; `cloned_from.name` identifies its source |
 | `data/<mod>/layout-bases/<layout>.json` | Snapshot of the source used to recognise your edits |
 | `data/<mod>/installation.json` | Installation receipt: locations, file identities and hashes, layout pairs and which files setup created |
 | `data/<mod>/inbox.sqlite` | Requests, messages, drafts and session records; SQLite can create companion files here |
@@ -52,11 +52,13 @@ node mods/super-agent/setup.mjs --update super-agent
 
 The updater checks the release files and installation receipt before replacing files in place. It keeps the launcher, layout edits, inbox and unrelated files. It updates only skills recorded for this installation. If it reports a conflict, back up the named file and compare it with the version you installed. Don’t overwrite it or discard the receipt to bypass the check.
 
+**Seeing “Invalid or substituted receipt” on v0.6.0?** A v0.6.0 receipt can stop matching after a restart or macOS update. Update to v0.6.1 or later as above. The updater reads the old receipt and keeps everything it recorded.
+
 **Coming from v0.5.0?** The updater can verify an unchanged installation against that release’s file list. The new receipt does **not** claim the old layout, launcher, skills or database. You may need to [archive the old layout](#manual-recovery) before uninstalling. If the old files cannot be verified, keep the installation intact and review the differences first.
 
 ## Follow Herdr
 
-When Herdr starts, Super Agent checks for changes to your source layout. It rebuilds an unchanged, verified Super Agent layout from the new source. If your copy has edits or Super Agent can’t verify it, you decide whether to rebuild. Preview the check with `herdr-super-agent follow-herdr --dry-run`.
+When Herdr starts, Super Agent checks for changes to your source layout. It rebuilds an unchanged, verified Super Agent layout from the new source. If your copy has edits or Super Agent can’t verify it, you decide whether to rebuild. Preview the check with `herdr-super-agent follow-herdr --dry-run`. Layouts from before v0.6.1 also get the shown name “Super Agent” this way. To rename one Super Agent can’t verify, run `herdr-super-agent follow-herdr --refresh-layout`. A name you set yourself is kept.
 
 To replace an edited layout with the current source plus Super Agent’s panel, first back it up. Use its exact name from the preview, for example:
 

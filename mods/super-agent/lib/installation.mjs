@@ -16,15 +16,20 @@ export function component(name) {
   return name;
 }
 
-// lstat each component, including missing destinations' existing parents. Bind
-// proof to the chain, not just a filename (or the inode of a moved subtree).
-export function identity(path, directory = false) {
-  const parent = dirname(path);
-  const chain = parent === path ? "" : identity(parent, true);
+function check(path, directory) {
   const s = stat(path);
-  if (!s) return null;
-  if (directory ? !s.isDirectory() : !s.isFile() || s.nlink !== 1n) throw new Error(`Unsafe file or link: ${path}`);
-  return digest(`${chain}:${s.dev}:${s.ino}:${s.birthtimeNs}`);
+  if (s && (directory ? !s.isDirectory() : !s.isFile() || s.nlink !== 1n)) throw new Error(`Unsafe file or link: ${path}`);
+  return s;
+}
+
+// lstat each component, including missing destinations' existing parents, so
+// no link anywhere on the path is followed. The proof is the inode and birth
+// time alone: the device number can change on restart and macOS replaces "/" on
+// each update, so neither can be part of it (ADR-0021).
+export function identity(path, directory = false) {
+  for (let dir = dirname(path), last = path; dir !== last; last = dir, dir = dirname(dir)) check(dir, true);
+  const s = check(path, directory);
+  return s ? digest(`${s.ino}:${s.birthtimeNs}`) : null;
 }
 
 export function proof(path) {
@@ -90,12 +95,12 @@ function roots(p) {
 }
 
 export function newReceipt(p) {
-  return { version: 1, roots: roots(p), files: {}, layouts: [], skillDirs: {}, database: null, node: process.execPath };
+  return { version: 2, roots: roots(p), files: {}, layouts: [], skillDirs: {}, database: null, node: process.execPath };
 }
 
 function validate(p, r) {
   const invalid = () => { throw new Error(`Invalid or substituted receipt: ${p.receipt}`); };
-  if (r.version !== 1 || JSON.stringify(r.roots) !== JSON.stringify(roots(p)) || !isAbsolute(r.node)
+  if (r.version !== 2 || JSON.stringify(r.roots) !== JSON.stringify(roots(p)) || !isAbsolute(r.node)
     || !Array.isArray(r.layouts) || !r.files || !r.skillDirs || Array.isArray(r.files) || Array.isArray(r.skillDirs)
     || (r.database !== null && !hash.test(r.database))) invalid();
   const legal = new Set([p.link, ...p.skills, ...Object.keys(releaseFiles(p.modName)).map(key => join(p.mod, key))]);
@@ -116,10 +121,63 @@ function validate(p, r) {
   }
 }
 
+// Never matches a real identity: keeps an unprovable v1 claim recorded but unverified.
+const UNPROVEN = "0".repeat(64);
+
+// v0.6.0 (version 1) hashed every ancestor up to "/" with the device number,
+// so its proofs break after a restart or OS update. Each recorded root still
+// anchors the chain below it, which leaves only the old device number unknown.
+// Find it by checking one probe entry, then re-prove every claim exactly;
+// anything that no longer matches stays claimed but unproven. Nothing is written
+// here: the next save (setup, update or an accepted rebuild) records version 2.
+function migrate(p, r) {
+  const invalid = () => { throw new Error(`Invalid or substituted receipt: ${p.receipt}`); };
+  const anchors = [p.home, p.mod, p.layouts, p.data];
+  if (JSON.stringify(Object.keys(r.roots ?? {})) !== JSON.stringify(anchors) || !r.files || Array.isArray(r.files)
+    || !r.skillDirs || Array.isArray(r.skillDirs)) invalid();
+  const steps = new Map();
+  const below = path => {
+    if (!steps.has(path)) {
+      const anchor = anchors.filter(root => path.startsWith(`${root}/`)).sort((a, b) => b.length - a.length)[0];
+      let at = anchor;
+      const parts = anchor && hash.test(r.roots[anchor]) ? path.slice(anchor.length + 1).split("/").map(part => stat(at = join(at, part))) : [null];
+      steps.set(path, parts.includes(undefined) || parts.includes(null) ? null : { anchor, parts });
+    }
+    return steps.get(path);
+  };
+  const chain = (path, dev) => {
+    const found = below(path);
+    return found && found.parts.reduce((id, s) => digest(`${id}:${dev}:${s.ino}:${s.birthtimeNs}`), r.roots[found.anchor]);
+  };
+  const probes = [p.cli, ...Object.keys(r.files)].filter((path, i, all) => r.files[path] && all.indexOf(path) === i).slice(0, 4);
+  const current = stat(p.data)?.dev;
+  const devices = function* () {
+    if (current !== undefined) yield current;
+    // macOS numbers APFS volumes from 0x1000000; Linux encodes major:minor.
+    for (let dev = 0x1000000n; dev < 0x1001000n; dev++) yield dev;
+    for (let dev = 0n; dev < 0x20000n; dev++) yield dev;
+  };
+  let dev = null;
+  search: for (const candidate of devices()) {
+    for (const path of probes) if (chain(path, candidate) === r.files[path].id) { dev = candidate; break search; }
+  }
+  if (dev === null) invalid();
+  const prove = (path, old, directory = false) => (chain(path, dev) === old && identity(path, directory)) || UNPROVEN;
+  return {
+    ...r,
+    version: 2,
+    roots: roots(p),
+    files: Object.fromEntries(Object.entries(r.files).map(([path, entry]) => [path, { ...entry, id: prove(path, entry.id) }])),
+    skillDirs: Object.fromEntries(Object.entries(r.skillDirs).map(([path, id]) => [path, prove(path, id, true)])),
+    database: r.database === null ? null : prove(p.db, r.database),
+  };
+}
+
 export function readReceipt(p) {
   if (!identity(p.receipt)) return null;
-  const { receipt, checksum } = JSON.parse(readFileSync(p.receipt, "utf8"));
+  let { receipt, checksum } = JSON.parse(readFileSync(p.receipt, "utf8"));
   if (!receipt || digest(JSON.stringify(receipt)) !== checksum) throw new Error(`Damaged receipt: ${p.receipt}`);
+  if (receipt.version === 1) receipt = migrate(p, receipt);
   validate(p, receipt);
   return receipt;
 }
@@ -134,7 +192,7 @@ export function recordRebuild(p, result) {
   const receipt = readReceipt(p);
   if (!receipt?.layouts.some(({ name, source }) => name === result.layout && source === result.source)) return;
   const file = p.layout(result.layout);
-  if (result.state !== "updated" || !matches(receipt.files[file], result.before)) return;
+  if (!["updated", "retitled"].includes(result.state) || !matches(receipt.files[file], result.before)) return;
   const current = proof(file);
   if (!matches(current, result.after)) throw new Error(`Layout changed during rebuild: ${file}`);
   receipt.files[file] = current;

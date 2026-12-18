@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.6.1] - 2026-12-18
+
+### Changed
+
+- Herdr now shows the Super Agent layout as “Super Agent” instead of its file name, `super-agent-main`. Existing verified layouts are renamed the next time Herdr starts. Others can be renamed with `herdr-super-agent follow-herdr --refresh-layout`. A name you set yourself is kept.
+
+### Fixed
+
+- Installation receipts written by v0.6.0 stopped matching after a restart or macOS update, so following Herdr's layout, updating and uninstalling all failed with "Invalid or substituted receipt". Receipts now use stable file identities. Running the updater from this release reads a v0.6.0 receipt and keeps every file, layout, skill folder and inbox it recorded.
+
 ## [0.6.0] - 2026-12-13
 
 ### Added
