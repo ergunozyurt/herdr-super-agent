@@ -205,8 +205,8 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
       asVersion1(f, current, dev);
       assert.deepEqual(readReceipt(f), current, String(dev));
     }
-    // Only claims recreated since v0.6.0 among the first few: later ones still prove.
-    asVersion1(f, current);
+    // Claims recreated since v0.6.0 don't stop the others proving on a likely device.
+    asVersion1(f, current, stat(f.data).dev);
     for (const path of [f.cli, ...Object.keys(current.files).slice(0, 4)]) {
       const bytes = readFileSync(path);
       rmSync(path);

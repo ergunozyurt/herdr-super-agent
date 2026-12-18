@@ -172,7 +172,9 @@ function migrate(p, r) {
     for (const candidate of devices) for (const path of probes) if (chain(path, candidate) === r.files[path].id) return candidate;
     return null;
   };
-  const dev = find(near(), claims) ?? find(linux(), claims.slice(0, 4));
+  // Release files change least (follow rewrites layouts and bases), so sample those first.
+  const sample = [...claims.filter(path => path.startsWith(`${p.mod}/`)), ...claims].filter((path, i, all) => all.indexOf(path) === i).slice(0, 8);
+  const dev = find(near(), claims) ?? find(linux(), sample);
   if (dev === null) throw new Error(`Invalid or substituted receipt (no recorded file could be re-proven): ${p.receipt}`);
   const prove = (path, old, directory = false) => (chain(path, dev) === old && identity(path, directory)) || UNPROVEN;
   return {
