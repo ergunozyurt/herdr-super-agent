@@ -47,21 +47,29 @@ export function patchLayout(layout, modName, node) {
   return layout;
 }
 
-// A layout as text that ignores key order, clone bookkeeping and which Agents mod it shows,
-// so a Super Agent layout compares equal to the layout it was made from.
+// The name Herdr shows for a Super Agent layout instead of its file name.
+export function layoutTitle(layoutName) {
+  const rest = layoutName.replace(/^super-agent-/, "");
+  if (rest === "main") return "Super Agent";
+  const copy = /^main-(\d+)$/.exec(rest);
+  return copy ? `Super Agent ${copy[1]}` : `Super Agent (${rest})`;
+}
+
+// A layout as text that ignores key order, clone bookkeeping, its shown name and which Agents
+// mod it shows, so a Super Agent layout compares equal to the layout it was made from.
 export function canonical(layout, modName) {
-  const walk = (value) => {
-    if (Array.isArray(value)) return value.map(walk);
+  const walk = (value, root = false) => {
+    if (Array.isArray(value)) return value.map((item) => walk(item));
     if (!value || typeof value !== "object") return value;
     const out = {};
     for (const key of Object.keys(value).sort()) {
-      if (key === "cloned_from") continue;
+      if (key === "cloned_from" || (root && key === "title")) continue;
       out[key] = walk(value[key]);
     }
     if (isOwnBlock(modName)(value) || isShippedAgents(value)) out.content = { mod: "agents" };
     return out;
   };
-  return JSON.stringify(walk(layout));
+  return JSON.stringify(walk(layout, true));
 }
 
 function readJson(path) {
@@ -134,13 +142,14 @@ export function installedLayouts(appHome, modName) {
 
 // What a Super Agent layout should be now: its source layout as it is today, with this mod's
 // Agents block. States:
-//   current     already matches its source
+//   current     already matches its source (and has a root title, or isn't ours to give one)
+//   retitled    matches its source but had no root title; only the title was added, no backup
 //   updated     its source changed and it had no edits of its own, so it was rebuilt
 //   edited      its source changed, but so did it (or it can't tell): left alone unless refresh
 //   refreshed   rebuilt on request despite its own edits; the old file is kept as backup
 //   no-source   it records no source layout (reason "unrecorded"), that layout is gone ("missing"),
 //               or it has no single shipped Agents block or is itself a Super Agent layout ("unusable")
-// A rebuild returns `previous` (the old file) and `sourceLayout`; the caller saves that as the new
+// A rebuild or retitle returns `previous` (the old file) and `sourceLayout`; the caller saves that as the new
 // base only once Herdr accepts the rebuilt layout (see followHerdr), so a rejected rebuild that is
 // put back still matches its old base.
 export function followLayout({ appHome, modName, layoutName, node, herdrVersion = null, refresh = false, dryRun = false, now = Date.now() }) {
@@ -148,7 +157,8 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
   const file = join(layouts, `${component(layoutName)}.json`);
   const basePath = join(paths(appHome, modName).bases, `${layoutName}.json`);
   const p = installation({ appHome, modName });
-  const receipt = existsSync(p.receipt) ? readReceipt(p) : null;
+  const receiptProof = existsSync(p.receipt) ? proof(p.receipt) : null;
+  const receipt = receiptProof ? readReceipt(p) : null;
   const before = receipt && proof(file);
   if (receipt) identity(basePath);
   if (!existsSync(file)) throw new Error(`there is no layout named ${layoutName}.`);
@@ -172,12 +182,16 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
     return { ...result, state: "edited", known: false };
   }
   const base = existsSync(basePath) ? readJson(basePath) : null;
-  if (mine === canonical(source, modName)) {
+  // A layout without a root title gets one when it's owned, predates receipts, or the person
+  // asked for a refresh. Removing the title brings it back; a different title is kept.
+  const untitled = current.title === undefined;
+  if (mine === canonical(source, modName) && !(untitled && (refresh || !receipt || owned))) {
     // Matching its source is the best evidence of no edits: remember this source as its base.
     if (!dryRun && (!base || canonical(base, modName) !== mine)) saveBase(appHome, modName, layoutName, source);
     return { ...result, state: "current" };
   }
-  const untouched = Boolean(base) && mine === canonical(base, modName);
+  const retitled = mine === canonical(source, modName);
+  const untouched = retitled || (Boolean(base) && mine === canonical(base, modName));
   if (!untouched && !refresh) return { ...result, state: "edited", known: Boolean(base) };
 
   const ownNode = nodes(current, isOwnBlock(modName))[0].content.props.node;
@@ -185,14 +199,18 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
     ...structuredClone(source),
     id: current.id ?? source.id,
     cloned_from: { name: sourceName, version: herdrVersion ?? current.cloned_from.version ?? null },
+    title: current.title ?? layoutTitle(layoutName),
   };
   patchLayout(next, modName, node ?? ownNode);
   const backup = untouched ? null : `${file}.old-${now}`;
-  if (dryRun) return { ...result, state: untouched ? "updated" : "refreshed", backup: null, dryRun: true };
+  const state = retitled ? "retitled" : untouched ? "updated" : "refreshed";
+  if (dryRun) return { ...result, state, backup: null, dryRun: true };
   const previous = readFileSync(file, "utf8");
   if (backup) writeFileSync(backup, previous, { flag: "wx" });
   writeAtomic(file, layoutText(next));
-  return { ...result, state: untouched ? "updated" : "refreshed", backup, previous, sourceLayout: source, before, after: receipt && proof(file) };
+  // The receipt checked above, so recording the rebuild doesn't re-read (and, for a v0.6.0
+  // receipt, re-migrate) one that can no longer prove the file just rewritten.
+  return { ...result, state, backup, previous, sourceLayout: source, before, after: receipt && proof(file), receipt, receiptProof: receipt && receiptProof };
 }
 
 export function restoreLayout(appHome, layoutName, previous) {
@@ -247,7 +265,11 @@ export function followHerdr({ appHome, modName, herdrApp, layouts = null, node =
         Object.assign(result, { state: "failed", backup: null, error: unchecked ? `could not check it with herdr-app status, so it was put back: ${unchecked}` : JSON.stringify(mine) });
       } else {
         saveBase(appHome, modName, result.layout, result.sourceLayout);
-        if (result.before) recordRebuild(installation({ appHome, modName }), result);
+        try {
+          if (result.before) recordRebuild(installation({ appHome, modName }), result);
+        } catch (error) {
+          Object.assign(result, { state: "failed", error: `it was rebuilt but its proof could not be recorded: ${error.message}` });
+        }
       }
     }
   }
@@ -256,6 +278,8 @@ export function followHerdr({ appHome, modName, herdrApp, layouts = null, node =
     delete result.after;
     delete result.previous;
     delete result.sourceLayout;
+    delete result.receipt;
+    delete result.receiptProof;
   }
   return { herdr: version, layouts: results, agents: agentsDrift({ appHome, herdrVersion: version }) };
 }
@@ -310,6 +334,7 @@ export function followWarnings({ layouts, agents }) {
         : `${result.layout} no longer follows Herdr: its source layout ${result.source} no longer has exactly one Agents panel to replace.`);
     }
     if (result.state === "updated") warnings.push(`${result.layout} was rebuilt from Herdr's current ${result.source}.`);
+    if (result.state === "retitled") warnings.push(`${result.layout} now shows as “${layoutTitle(result.layout)}”.`);
     if (result.state === "refreshed") warnings.push(`${result.layout} was rebuilt from Herdr's current ${result.source}; your previous version is ${result.backup}.`);
     if (result.state === "failed") warnings.push(`${result.layout} could not follow ${result.source ?? "its source"}: ${result.error}`);
   }

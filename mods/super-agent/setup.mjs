@@ -6,7 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { update, withSetupLock } from "./lib/update.mjs";
-import { followHerdr, followWarnings, inspectLayout, installPalette, patchLayout } from "./lib/follow.mjs";
+import { followHerdr, followWarnings, inspectLayout, installPalette, layoutTitle, patchLayout } from "./lib/follow.mjs";
 import { atomic, digest, identity, installation, launcher, matches, newReceipt, proof, readReceipt, releaseFiles, saveReceipt, stat } from "./lib/installation.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -118,7 +118,7 @@ function setup() {
     });
     // Like Follow Herdr, start from the original JSON. layout.clone round-trips
     // some numbers through f32 (e.g. veil: 0.15), which looks like an edit.
-    const installed = { ...structuredClone(layout), id: clone.id ?? layout.id, cloned_from: clone.cloned_from };
+    const installed = { ...structuredClone(layout), id: clone.id ?? layout.id, cloned_from: clone.cloned_from, title: layoutTitle(target) };
     patchLayout(installed, modName, process.execPath);
     atomic(file, `${JSON.stringify(installed, null, 2)}\n`, 0o644);
     created[file] = expected = proof(file);
