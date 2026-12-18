@@ -127,6 +127,22 @@ test("Super Agent layouts show a readable name, kept through rebuilds", () => {
   assert.equal(get(dir, "super-agent-main").title, "Inbox");
 });
 
+test("a nested title is part of the layout; an untitled edited layout is refreshed with a name", () => {
+  const titled = (at) => { const l = shipped(); l.children[at].title = "x"; return l; };
+  for (const at of [0, 1]) assert.notEqual(canonical(titled(at), MOD), canonical(shipped(), MOD), String(at));
+  const dir = home();
+  install(dir, shipped(), { title: null });
+  const edited = get(dir, "super-agent-main");
+  edited.children[0].size.px = 300;
+  put(dir, "super-agent-main", edited);
+  put(dir, "main", shipped());
+  assert.equal(follow(dir).state, "edited");
+  const result = follow(dir, { refresh: true, now: 9 });
+  assert.equal(result.state, "refreshed");
+  assert.ok(existsSync(result.backup));
+  assert.equal(get(dir, "super-agent-main").title, "Super Agent");
+});
+
 test("a layout with its own edits is left alone until a refresh, which keeps a backup", () => {
   const dir = home();
   install(dir, shipped());

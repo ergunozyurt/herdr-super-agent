@@ -9,7 +9,7 @@ import { digest, installation, matches, proof, readReceipt, releaseFiles, stat }
 
 // Rewrite a receipt as v0.6.0 recorded it after the device number changed and
 // "/" was replaced: unknown root hashes above each anchor and another device.
-function asVersion1(f, receipt, dev = stat(f.data).dev + 3n) {
+function asVersion1(f, receipt, dev = stat(f.data).dev + 3n, files = receipt.files) {
   const anchors = [f.home, f.mod, f.layouts, f.data];
   const roots = Object.fromEntries(anchors.map(root => [root, digest(`old ${root}`)]));
   const old = path => {
@@ -22,7 +22,7 @@ function asVersion1(f, receipt, dev = stat(f.data).dev + 3n) {
   };
   const v1 = {
     ...receipt, version: 1, roots,
-    files: Object.fromEntries(Object.entries(receipt.files).map(([path, entry]) => [path, { ...entry, id: old(path) }])),
+    files: Object.fromEntries(Object.entries(files).map(([path, entry]) => [path, { ...entry, id: old(path) }])),
     skillDirs: Object.fromEntries(Object.keys(receipt.skillDirs).map(path => [path, old(path)])),
     database: receipt.database && old(f.db),
   };
@@ -194,6 +194,52 @@ if (fileURLToPath(import.meta.url) === process.argv[1]) {
     assert.equal(saved.version, 2);
     assert.deepEqual(saved.layouts, current.layouts);
     assert.ok(saved.database && Object.keys(saved.skillDirs).length);
+  });
+
+  test("v0.6.0 migration finds Linux device numbers and falls back to other claims", t => {
+    const f = fixture(t);
+    assert.equal(f.setup().status, 0);
+    const current = readReceipt(f);
+    const makedev = (major, minor) => ((minor & ~0xffn) << 12n) | ((major & 0xfffn) << 8n) | (minor & 0xffn);
+    for (const dev of [stat(f.data).dev, 0x801n, makedev(259n, 1n), makedev(0n, 300n)]) {
+      asVersion1(f, current, dev);
+      assert.deepEqual(readReceipt(f), current, String(dev));
+    }
+    // Only claims recreated since v0.6.0 among the first few: later ones still prove.
+    asVersion1(f, current);
+    for (const path of [f.cli, ...Object.keys(current.files).slice(0, 4)]) {
+      const bytes = readFileSync(path);
+      rmSync(path);
+      writeFileSync(path, bytes);
+    }
+    const migrated = readReceipt(f);
+    assert.equal(migrated.files[f.cli].id, "0".repeat(64));
+    assert.ok(matches(migrated.files[join(f.mod, "NOTICE")], proof(join(f.mod, "NOTICE"))));
+    // Nothing provable: rejected with a reason.
+    asVersion1(f, current, 0x7777777777n);
+    assert.throws(() => readReceipt(f), /Invalid or substituted receipt \(no recorded file could be re-proven\)/);
+  });
+
+  test("renaming a v0.6.0 layout before updating keeps it owned", t => {
+    const f = fixture(t);
+    assert.equal(f.setup().status, 0);
+    const file = f.layout("super-agent-main");
+    const { title, ...untitled } = JSON.parse(readFileSync(file));
+    rmSync(file);
+    writeFileSync(file, JSON.stringify(untitled, null, 2));
+    const current = readReceipt(f);
+    current.files[file] = proof(file);
+    asVersion1(f, current);
+    const dry = JSON.parse(f.run([f.cli, "follow-herdr", "--dry-run"]).stdout).layouts[0];
+    assert.equal(dry.state, "retitled");
+    assert.equal(JSON.parse(readFileSync(file)).title, undefined, "a dry run writes nothing");
+    const run = f.run([f.cli, "follow-herdr"]);
+    assert.equal(JSON.parse(run.stdout).layouts[0].state, "retitled", run.stdout);
+    assert.ok(!run.stdout.includes("receipt\""), "the receipt is not printed");
+    const saved = JSON.parse(readFileSync(f.receipt)).receipt;
+    assert.equal(saved.version, 2);
+    assert.ok(matches(readReceipt(f).files[file], proof(file)));
+    assert.equal(JSON.parse(f.run([f.cli, "follow-herdr", "--dry-run"]).stdout).layouts[0].state, "current");
   });
 
   test("proofs do not depend on the folders above an installation", t => {

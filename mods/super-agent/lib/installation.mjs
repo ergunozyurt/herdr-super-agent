@@ -127,9 +127,11 @@ const UNPROVEN = "0".repeat(64);
 // v0.6.0 (version 1) hashed every ancestor up to "/" with the device number,
 // so its proofs break after a restart or OS update. Each recorded root still
 // anchors the chain below it, which leaves only the old device number unknown.
-// Find it by checking one probe entry, then re-prove every claim exactly;
-// anything that no longer matches stays claimed but unproven. Nothing is written
-// here: the next save (setup, update or an accepted rebuild) records version 2.
+// Find it by checking the recorded claims against likely device numbers, then
+// re-prove every claim exactly: anything that no longer matches stays claimed
+// but unproven, and a path that is now unsafe (a link) still fails the read.
+// Nothing is written here: the next save (setup, update or an accepted rebuild)
+// records version 2.
 function migrate(p, r) {
   const invalid = () => { throw new Error(`Invalid or substituted receipt: ${p.receipt}`); };
   const anchors = [p.home, p.mod, p.layouts, p.data];
@@ -149,19 +151,29 @@ function migrate(p, r) {
     const found = below(path);
     return found && found.parts.reduce((id, s) => digest(`${id}:${dev}:${s.ino}:${s.birthtimeNs}`), r.roots[found.anchor]);
   };
-  const probes = [p.cli, ...Object.keys(r.files)].filter((path, i, all) => r.files[path] && all.indexOf(path) === i).slice(0, 4);
+  const claims = [p.cli, ...Object.keys(r.files)].filter((path, i, all) => r.files[path] && all.indexOf(path) === i);
   const current = stat(p.data)?.dev;
-  const devices = function* () {
+  // Likely devices first, tried against every claim; the wide Linux ranges only against a few.
+  const near = function* () {
     if (current !== undefined) yield current;
-    // macOS numbers APFS volumes from 0x1000000; Linux encodes major:minor.
+    // macOS numbers APFS volumes from 0x1000000.
     for (let dev = 0x1000000n; dev < 0x1001000n; dev++) yield dev;
-    for (let dev = 0n; dev < 0x20000n; dev++) yield dev;
   };
-  let dev = null;
-  search: for (const candidate of devices()) {
-    for (const path of probes) if (chain(path, candidate) === r.files[path].id) { dev = candidate; break search; }
-  }
-  if (dev === null) invalid();
+  const linux = function* () {
+    // glibc's makedev: every major below 512 with a minor below 256, then minors up to
+    // 0xffff for anonymous devices (major 0, e.g. btrfs) and this volume's own major.
+    for (let dev = 0n; dev < 0x20000n; dev++) yield dev;
+    const major = current === undefined ? 0n : ((current >> 8n) & 0xfffn) | ((current >> 32n) & ~0xfffn);
+    for (const m of new Set([0n, major])) {
+      for (let minor = 0x100n; minor <= 0xffffn; minor++) yield ((minor & ~0xffn) << 12n) | ((m & 0xfffn) << 8n) | (minor & 0xffn);
+    }
+  };
+  const find = (devices, probes) => {
+    for (const candidate of devices) for (const path of probes) if (chain(path, candidate) === r.files[path].id) return candidate;
+    return null;
+  };
+  const dev = find(near(), claims) ?? find(linux(), claims.slice(0, 4));
+  if (dev === null) throw new Error(`Invalid or substituted receipt (no recorded file could be re-proven): ${p.receipt}`);
   const prove = (path, old, directory = false) => (chain(path, dev) === old && identity(path, directory)) || UNPROVEN;
   return {
     ...r,
@@ -189,7 +201,8 @@ export function saveReceipt(p, receipt) {
 
 // Never promote a reused layout, edited clone, or different source to owned.
 export function recordRebuild(p, result) {
-  const receipt = readReceipt(p);
+  if (result.receipt && !matches(proof(p.receipt), result.receiptProof)) throw new Error(`Receipt changed during rebuild: ${p.receipt}`);
+  const receipt = result.receipt ? structuredClone(result.receipt) : readReceipt(p);
   if (!receipt?.layouts.some(({ name, source }) => name === result.layout && source === result.source)) return;
   const file = p.layout(result.layout);
   if (!["updated", "retitled"].includes(result.state) || !matches(receipt.files[file], result.before)) return;

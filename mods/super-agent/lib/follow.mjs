@@ -59,7 +59,7 @@ export function layoutTitle(layoutName) {
 // mod it shows, so a Super Agent layout compares equal to the layout it was made from.
 export function canonical(layout, modName) {
   const walk = (value, root = false) => {
-    if (Array.isArray(value)) return value.map(walk);
+    if (Array.isArray(value)) return value.map((item) => walk(item));
     if (!value || typeof value !== "object") return value;
     const out = {};
     for (const key of Object.keys(value).sort()) {
@@ -142,13 +142,14 @@ export function installedLayouts(appHome, modName) {
 
 // What a Super Agent layout should be now: its source layout as it is today, with this mod's
 // Agents block. States:
-//   current     already matches its source
+//   current     already matches its source (and has a root title, or isn't ours to give one)
+//   retitled    matches its source but had no root title; only the title was added, no backup
 //   updated     its source changed and it had no edits of its own, so it was rebuilt
 //   edited      its source changed, but so did it (or it can't tell): left alone unless refresh
 //   refreshed   rebuilt on request despite its own edits; the old file is kept as backup
 //   no-source   it records no source layout (reason "unrecorded"), that layout is gone ("missing"),
 //               or it has no single shipped Agents block or is itself a Super Agent layout ("unusable")
-// A rebuild returns `previous` (the old file) and `sourceLayout`; the caller saves that as the new
+// A rebuild or retitle returns `previous` (the old file) and `sourceLayout`; the caller saves that as the new
 // base only once Herdr accepts the rebuilt layout (see followHerdr), so a rejected rebuild that is
 // put back still matches its old base.
 export function followLayout({ appHome, modName, layoutName, node, herdrVersion = null, refresh = false, dryRun = false, now = Date.now() }) {
@@ -156,7 +157,8 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
   const file = join(layouts, `${component(layoutName)}.json`);
   const basePath = join(paths(appHome, modName).bases, `${layoutName}.json`);
   const p = installation({ appHome, modName });
-  const receipt = existsSync(p.receipt) ? readReceipt(p) : null;
+  const receiptProof = existsSync(p.receipt) ? proof(p.receipt) : null;
+  const receipt = receiptProof ? readReceipt(p) : null;
   const before = receipt && proof(file);
   if (receipt) identity(basePath);
   if (!existsSync(file)) throw new Error(`there is no layout named ${layoutName}.`);
@@ -180,7 +182,8 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
     return { ...result, state: "edited", known: false };
   }
   const base = existsSync(basePath) ? readJson(basePath) : null;
-  // Layouts made before titles existed get one once, when they're ours to rewrite.
+  // A layout without a root title gets one when it's owned, predates receipts, or the person
+  // asked for a refresh. Removing the title brings it back; a different title is kept.
   const untitled = current.title === undefined;
   if (mine === canonical(source, modName) && !(untitled && (refresh || !receipt || owned))) {
     // Matching its source is the best evidence of no edits: remember this source as its base.
@@ -205,7 +208,9 @@ export function followLayout({ appHome, modName, layoutName, node, herdrVersion 
   const previous = readFileSync(file, "utf8");
   if (backup) writeFileSync(backup, previous, { flag: "wx" });
   writeAtomic(file, layoutText(next));
-  return { ...result, state, backup, previous, sourceLayout: source, before, after: receipt && proof(file) };
+  // The receipt checked above, so recording the rebuild doesn't re-read (and, for a v0.6.0
+  // receipt, re-migrate) one that can no longer prove the file just rewritten.
+  return { ...result, state, backup, previous, sourceLayout: source, before, after: receipt && proof(file), receipt, receiptProof: receipt && receiptProof };
 }
 
 export function restoreLayout(appHome, layoutName, previous) {
@@ -269,6 +274,8 @@ export function followHerdr({ appHome, modName, herdrApp, layouts = null, node =
     delete result.after;
     delete result.previous;
     delete result.sourceLayout;
+    delete result.receipt;
+    delete result.receiptProof;
   }
   return { herdr: version, layouts: results, agents: agentsDrift({ appHome, herdrVersion: version }) };
 }

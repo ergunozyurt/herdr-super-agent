@@ -102,7 +102,7 @@ export class AgentsController {
         // A failed layout exits 1 but still reports; anything else is shown once per message.
         result = error.payload?.layouts ? error.payload : { herdr: null, layouts: [], warnings: [`Super Agent could not check whether its layout follows Herdr: ${error.message}`] };
       }
-      // A rebuild is news each time; a warning that needs the person once per Herdr version.
+      // A rebuild or rename is news each time; a warning that needs the person once per Herdr version.
       const rebuilt = new Set(result.layouts.filter((item) => ["updated", "refreshed", "retitled"].includes(item.state)).map((item) => item.layout));
       const news = result.warnings.filter((body) => [...rebuilt].some((name) => body.startsWith(`${name} was rebuilt`) || body.startsWith(`${name} now shows`)));
       const warnings = result.warnings.filter((body) => !news.includes(body));
