@@ -16,6 +16,6 @@
     "node": ">=22.19"
   },
   "devDependencies": {
-    "@earendil-works/pi-tui": "1.10.0"
+    "@earendil-works/pi-tui": "1.12.0"
   }
 }
